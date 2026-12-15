@@ -2,8 +2,7 @@
 
 ## Goal
 A 2D metroidvania in Rust that runs fast on very weak phones/PCs (2-4 GB RAM).
-Developed and built entirely from an Android phone (Samsung Galaxy M35, 8 GB, ARM64).
-The developer has NO PC, uses only the phone browser + GitHub website, and is a complete beginner.
+
 
 ## How to help me (instructions for the AI reading this)
 - Assume I am a beginner. Give exact steps and FULL replacement files, never diffs.
