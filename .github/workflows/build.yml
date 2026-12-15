@@ -13,7 +13,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: hollow-apk
-          path: target/android-artifacts/release/apk/*.apk@v4
-        with:
-          name: hollow-apk
           path: target/android-artifacts/release/apk/*.apk
