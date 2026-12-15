@@ -7,11 +7,22 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Make app icon
+        run: |
+          pip install pillow
+          python3 make_icon.py
+
+      - name: Download UI font
+        run: |
+          curl -fsSL -o assets/font.ttf "https://raw.githubusercontent.com/google/fonts/main/ofl/cinzel/Cinzel%5Bwght%5D.ttf" || echo "font download failed, the game will use its built-in font"
+
       - name: Build APK
         env:
           KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
           docker run --rm -e KEYSTORE_B64 -v "$PWD":/root/src -w /root/src notfl3/cargo-apk sh -c "rustup update stable && rustup default stable && rustup target add aarch64-linux-android && cargo quad-apk build --release && sh sign.sh"
+
       - uses: actions/upload-artifact@v4
         with:
           name: hollow-apk
