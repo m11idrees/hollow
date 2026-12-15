@@ -15,13 +15,14 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
 [package.metadata.android]
 package_name = "com.example.hollow"
 label = "Hollow"
 assets = "assets/"
 build_targets = ["aarch64-linux-android"]
+target_sdk_version = 34
+min_sdk_version = 26
 
 [package.metadata.android.activity_attributes]
 "android:screenOrientation" = "landscape"
-target_sdk_version = 34
-min_sdk_version = 26
