@@ -6,12 +6,15 @@ const H: f32 = 360.0;
 const TILE: f32 = 16.0;
 const DT: f32 = 1.0 / 60.0;
 
-const RUN_SPEED: f32 = 130.0;
+const MAX_SPEED: f32 = 155.0;
+const ACCEL: f32 = 1800.0;
+const FRICTION: f32 = 2200.0;
 const GRAVITY: f32 = 900.0;
-const JUMP_VEL: f32 = -310.0;
-const MAX_FALL: f32 = 420.0;
-const COYOTE: f32 = 0.10;
-const BUFFER: f32 = 0.12;
+const JUMP_FORCE: f32 = -430.0;
+const MAX_FALL: f32 = 480.0;
+const COYOTE: f32 = 0.12;
+const BUFFER: f32 = 0.14;
+const STEP: f32 = 4.0;
 
 const PURPLE: Color = Color::new(0.66, 0.32, 0.95, 1.0);
 const ASH: Color = Color::new(0.78, 0.76, 0.82, 1.0);
@@ -33,7 +36,7 @@ struct Map {
 
 impl Map {
     fn demo() -> Self {
-        let (w, h) = (80usize, 30usize);
+        let (w, h) = (80, 30);
 
         let mut m = Self {
             w,
@@ -119,55 +122,54 @@ impl Player {
         }
     }
 
-    fn tile_range(&self) -> (i32, i32, i32, i32) {
-        (
-            (self.pos.x / TILE).floor() as i32,
-            ((self.pos.x + self.size.x - 0.001) / TILE).floor() as i32,
-            (self.pos.y / TILE).floor() as i32,
-            ((self.pos.y + self.size.y - 0.001) / TILE).floor() as i32,
-        )
-    }
+    fn collides(&self, map: &Map) -> bool {
+        let x0 = (self.pos.x / TILE).floor() as i32;
+        let x1 = ((self.pos.x + self.size.x - 0.001) / TILE).floor() as i32;
+        let y0 = (self.pos.y / TILE).floor() as i32;
+        let y1 = ((self.pos.y + self.size.y - 0.001) / TILE).floor() as i32;
 
-    fn move_x(&mut self, map: &Map, dx: f32) {
-        self.pos.x += dx;
-
-        let (x0, x1, y0, y1) = self.tile_range();
-
-        for ty in y0..=y1 {
-            for tx in x0..=x1 {
-                if map.solid(tx, ty) {
-                    if dx > 0.0 {
-                        self.pos.x = tx as f32 * TILE - self.size.x;
-                    } else if dx < 0.0 {
-                        self.pos.x = (tx + 1) as f32 * TILE;
-                    }
-
-                    self.vel.x = 0.0;
-                    return;
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                if map.solid(x, y) {
+                    return true;
                 }
             }
         }
+
+        false
     }
 
-    fn move_y(&mut self, map: &Map, dy: f32) {
-        self.pos.y += dy;
-        self.on_ground = false;
+    // Move in small steps to prevent passing through tiles.
+    fn move_axis(&mut self, map: &Map, amount: f32, horizontal: bool) {
+        if amount.abs() < 0.0001 {
+            return;
+        }
 
-        let (x0, x1, y0, y1) = self.tile_range();
+        let steps = (amount.abs() / STEP).ceil().max(1.0) as i32;
+        let part = amount / steps as f32;
 
-        for ty in y0..=y1 {
-            for tx in x0..=x1 {
-                if map.solid(tx, ty) {
-                    if dy > 0.0 {
-                        self.pos.y = ty as f32 * TILE - self.size.y;
+        for _ in 0..steps {
+            if horizontal {
+                self.pos.x += part;
+            } else {
+                self.pos.y += part;
+            }
+
+            if self.collides(map) {
+                if horizontal {
+                    self.pos.x -= part;
+                    self.vel.x = 0.0;
+                } else {
+                    self.pos.y -= part;
+
+                    if part > 0.0 {
                         self.on_ground = true;
-                    } else if dy < 0.0 {
-                        self.pos.y = (ty + 1) as f32 * TILE;
                     }
 
                     self.vel.y = 0.0;
-                    return;
                 }
+
+                break;
             }
         }
     }
@@ -179,41 +181,68 @@ impl Player {
         jump_pressed: bool,
         jump_held: bool,
     ) {
-        self.vel.x = dir * RUN_SPEED;
-
-        if dir != 0.0 {
-            self.facing = dir;
+        // Jump grace period after leaving a platform.
+        if self.on_ground {
+            self.coyote = COYOTE;
+        } else {
+            self.coyote = (self.coyote - DT).max(0.0);
         }
 
-        self.coyote = if self.on_ground {
-            COYOTE
+        // Remember a jump pressed slightly before landing.
+        if jump_pressed {
+            self.buffer = BUFFER;
         } else {
-            (self.coyote - DT).max(0.0)
-        };
+            self.buffer = (self.buffer - DT).max(0.0);
+        }
 
-        self.buffer = if jump_pressed {
-            BUFFER
+        // Horizontal acceleration.
+        if dir != 0.0 {
+            self.vel.x += dir * ACCEL * DT;
+            self.vel.x = self.vel.x.clamp(-MAX_SPEED, MAX_SPEED);
+            self.facing = dir;
         } else {
-            (self.buffer - DT).max(0.0)
-        };
+            if self.vel.x > 0.0 {
+                self.vel.x = (self.vel.x - FRICTION * DT).max(0.0);
+            } else {
+                self.vel.x = (self.vel.x + FRICTION * DT).min(0.0);
+            }
+        }
 
+        // Jump.
         if self.buffer > 0.0 && self.coyote > 0.0 {
-            self.vel.y = JUMP_VEL;
+            self.vel.y = JUMP_FORCE;
             self.buffer = 0.0;
             self.coyote = 0.0;
+            self.on_ground = false;
         }
 
-        let gravity = if self.vel.y < 0.0 && !jump_held {
-            GRAVITY * 2.5
-        } else {
-            GRAVITY
-        };
+        // Variable jump height.
+        // Releasing jump early cuts upward velocity.
+        if !jump_held && self.vel.y < -200.0 {
+            self.vel.y = -200.0;
+        }
 
-        self.vel.y = (self.vel.y + gravity * DT).min(MAX_FALL);
+        // Gravity.
+        self.vel.y = (self.vel.y + GRAVITY * DT).min(MAX_FALL);
 
-        self.move_x(map, self.vel.x * DT);
-        self.move_y(map, self.vel.y * DT);
+        // IMPORTANT:
+        // Resolve vertical movement before horizontal movement.
+        // This helps the player jump over obstacle corners.
+        self.on_ground = false;
 
+        self.move_axis(map, self.vel.y * DT, false);
+        self.move_axis(map, self.vel.x * DT, true);
+
+        // Ground probe: reliably detect standing on a platform.
+        self.pos.y += 1.0;
+
+        if self.collides(map) {
+            self.on_ground = true;
+        }
+
+        self.pos.y -= 1.0;
+
+        // Respawn after falling.
         if self.pos.y > map.h as f32 * TILE + 100.0 {
             *self = Player::new();
         }
@@ -341,11 +370,7 @@ fn draw_menu_button(text: &str, y: f32, selected: bool) {
         );
 
         draw_rectangle(
-            r.x + 5.0,
-            r.y + 5.0,
-            2.0,
-            r.h - 10.0,
-            PURPLE,
+            r.x + 5.0, r.y + 5.0, 2.0, r.h - 10.0, PURPLE,
         );
     } else {
         draw_rectangle_lines(
@@ -361,42 +386,28 @@ fn draw_menu() {
     clear_background(DARK);
     draw_frame();
 
-    // FIXED: use circle outlines instead of draw_arc.
     draw_circle_lines(320.0, 105.0, 72.0, 2.0, ASH);
 
     draw_circle_lines(
-        320.0,
-        105.0,
-        60.0,
-        1.0,
+        320.0, 105.0, 60.0, 1.0,
         Color::new(0.7, 0.65, 0.75, 0.35),
     );
 
     draw_center("H O L L O W", 105.0, 40.0, WHITE);
-
-    draw_center(
-        "A KINGDOM BURIED IN SILENCE",
-        128.0,
-        10.0,
-        PURPLE,
-    );
+    draw_center("A KINGDOM BURIED IN SILENCE", 128.0, 10.0, PURPLE);
 
     draw_menu_button("NEW GAME", 175.0, true);
     draw_menu_button("CONTINUE", 217.0, false);
 
     draw_center(
-        "NO SAVE DATA",
-        264.0,
-        9.0,
+        "NO SAVE DATA", 264.0, 9.0,
         Color::new(0.5, 0.48, 0.55, 0.8),
     );
 
     draw_menu_button("CONTROLS", 282.0, false);
 
     draw_center(
-        "A DARKNESS WAITS BELOW",
-        333.0,
-        10.0,
+        "A DARKNESS WAITS BELOW", 333.0, 10.0,
         Color::new(0.55, 0.52, 0.6, 0.8),
     );
 }
@@ -406,26 +417,10 @@ fn draw_controls() {
     draw_frame();
 
     draw_center("CONTROLS", 82.0, 30.0, WHITE);
-
-    draw_center(
-        "MOVE       A / D  OR  ARROW KEYS",
-        145.0, 15.0, ASH,
-    );
-
-    draw_center(
-        "JUMP       SPACE / Z / UP",
-        180.0, 15.0, ASH,
-    );
-
-    draw_center(
-        "PAUSE      ESC / P",
-        215.0, 15.0, ASH,
-    );
-
-    draw_center(
-        "TOUCH      USE THE ON-SCREEN BUTTONS",
-        250.0, 12.0, PURPLE,
-    );
+    draw_center("MOVE       A / D OR ARROW KEYS", 145.0, 15.0, ASH);
+    draw_center("JUMP       SPACE / Z / UP", 180.0, 15.0, ASH);
+    draw_center("PAUSE      ESC / P", 215.0, 15.0, ASH);
+    draw_center("TOUCH      USE ON-SCREEN BUTTONS", 250.0, 12.0, PURPLE);
 
     draw_menu_button("BACK", 292.0, true);
 }
@@ -437,11 +432,7 @@ fn draw_pause() {
     );
 
     draw_center("PAUSED", 112.0, 34.0, WHITE);
-
-    draw_center(
-        "THE WORLD HOLDS ITS BREATH",
-        135.0, 10.0, PURPLE,
-    );
+    draw_center("THE WORLD HOLDS ITS BREATH", 135.0, 10.0, PURPLE);
 
     draw_menu_button("RESUME", 170.0, true);
     draw_menu_button("MAIN MENU", 220.0, false);
@@ -504,18 +495,13 @@ fn draw_player(p: &Player, cam: Vec2) {
     let x = p.pos.x.round() - cam.x;
     let y = p.pos.y.round() - cam.y;
 
-    // Temporary ink-style masked hero.
-    // Original animated artwork will replace this.
-
     draw_ellipse(
         x + 6.0, y + 20.0, 8.0, 3.0,
         0.0,
         Color::new(0.0, 0.0, 0.0, 0.5),
     );
 
-    draw_rectangle(
-        x + 2.0, y + 8.0, 8.0, 13.0, WHITE,
-    );
+    draw_rectangle(x + 2.0, y + 8.0, 8.0, 13.0, WHITE);
 
     draw_triangle(
         vec2(x + 2.0, y + 11.0),
@@ -545,7 +531,6 @@ fn draw_player(p: &Player, cam: Vec2) {
 fn draw_world(map: &Map, player: &Player, cam: Vec2) {
     clear_background(Color::from_rgba(8, 7, 12, 255));
 
-    // Distant gothic architecture.
     for i in 0..8 {
         let x = i as f32 * 100.0 - cam.x * 0.25;
         let base = 310.0 - cam.y * 0.15;
@@ -564,16 +549,9 @@ fn draw_world(map: &Map, player: &Player, cam: Vec2) {
     }
 
     let tx0 = (cam.x / TILE).floor().max(0.0) as usize;
-
-    let tx1 = (
-        ((cam.x + W) / TILE).ceil() as usize + 1
-    ).min(map.w);
-
+    let tx1 = (((cam.x + W) / TILE).ceil() as usize + 1).min(map.w);
     let ty0 = (cam.y / TILE).floor().max(0.0) as usize;
-
-    let ty1 = (
-        ((cam.y + H) / TILE).ceil() as usize + 1
-    ).min(map.h);
+    let ty1 = (((cam.y + H) / TILE).ceil() as usize + 1).min(map.h);
 
     for ty in ty0..ty1 {
         for tx in tx0..tx1 {
@@ -586,7 +564,6 @@ fn draw_world(map: &Map, player: &Player, cam: Vec2) {
         }
     }
 
-    // Purple magical crystals.
     for i in 0..7 {
         let x = 90.0 + i as f32 * 130.0 - cam.x;
         let y = 255.0 - (i as f32 % 3.0) * 55.0 - cam.y;
@@ -627,7 +604,6 @@ async fn main() {
 
     loop {
         let dt = get_frame_time().min(0.1);
-
         let pressed = pointer_pressed();
 
         if state == GameState::Menu {
@@ -757,7 +733,6 @@ async fn main() {
             jump_pressed = false;
         }
 
-        // Render at internal 640x360 resolution.
         let mut camera = Camera2D::from_display_rect(
             Rect::new(0.0, 0.0, W, H),
         );
@@ -787,7 +762,6 @@ async fn main() {
         clear_background(BLACK);
 
         let scale = (screen_width() / W).min(screen_height() / H);
-
         let dw = W * scale;
         let dh = H * scale;
 
@@ -816,7 +790,6 @@ async fn main() {
             draw_button(jb, jump);
 
             let c = Color::new(1.0, 1.0, 1.0, 0.8);
-
             let lc = lb.center();
             let rc = rb.center();
             let q = lb.w * 0.22;
