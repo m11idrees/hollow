@@ -17,6 +17,15 @@ const COYOTE: f32 = 0.12;
 const BUFFER: f32 = 0.14;
 const STEP: f32 = 4.0;
 
+// combat
+const MAX_HP: i32 = 5;
+const ATK_TOTAL: f32 = 0.30; // full swing incl. recovery
+const ATK_START: f32 = 0.04; // hitbox becomes active
+const ATK_END: f32 = 0.15; // hitbox stops
+const ATK_BUFFER: f32 = 0.12;
+const INVULN: f32 = 1.2;
+const ENEMY_SPEED: f32 = 38.0;
+
 const PURPLE: Color = Color::new(0.66, 0.32, 0.95, 1.0);
 const ASH: Color = Color::new(0.78, 0.76, 0.82, 1.0);
 const DARK: Color = Color::new(0.035, 0.03, 0.045, 1.0);
@@ -93,6 +102,54 @@ impl Map {
     }
 }
 
+// ---------- collision helpers (shared by the player and enemies) ----------
+fn box_hits(map: &Map, pos: Vec2, size: Vec2) -> bool {
+    let x0 = (pos.x / TILE).floor() as i32;
+    let x1 = ((pos.x + size.x - 0.001) / TILE).floor() as i32;
+    let y0 = (pos.y / TILE).floor() as i32;
+    let y1 = ((pos.y + size.y - 0.001) / TILE).floor() as i32;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            if map.solid(x, y) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+// Moves a box along one axis in small steps. Returns true if it was blocked.
+fn move_box_axis(map: &Map, pos: &mut Vec2, size: Vec2, amount: f32, horizontal: bool) -> bool {
+    if amount.abs() < 0.0001 {
+        return false;
+    }
+    let steps = (amount.abs() / STEP).ceil().max(1.0) as i32;
+    let part = amount / steps as f32;
+    for _ in 0..steps {
+        if horizontal {
+            pos.x += part;
+        } else {
+            pos.y += part;
+        }
+        if box_hits(map, *pos, size) {
+            if horizontal {
+                pos.x -= part;
+            } else {
+                pos.y -= part;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+struct Input {
+    dir: f32,
+    jump_pressed: bool,
+    jump_held: bool,
+    attack_pressed: bool,
+}
+
 // ---------- player ----------
 struct Player {
     pos: Vec2,
@@ -106,6 +163,15 @@ struct Player {
     land: f32,
     stretch: f32,
     anim: f32,
+    // combat
+    hp: i32,
+    invuln: f32,
+    stun: f32,
+    dead: bool,
+    atk_t: f32, // seconds since the swing started (large = not swinging)
+    atk_dir: f32,
+    atk_buf: f32,
+    swing_id: u32,
 }
 
 impl Player {
@@ -123,66 +189,89 @@ impl Player {
             land: 0.0,
             stretch: 0.0,
             anim: 0.0,
+            hp: MAX_HP,
+            invuln: 0.0,
+            stun: 0.0,
+            dead: false,
+            atk_t: 99.0,
+            atk_dir: 1.0,
+            atk_buf: 0.0,
+            swing_id: 0,
         }
     }
 
-    fn collides(&self, map: &Map) -> bool {
-        let x0 = (self.pos.x / TILE).floor() as i32;
-        let x1 = ((self.pos.x + self.size.x - 0.001) / TILE).floor() as i32;
-        let y0 = (self.pos.y / TILE).floor() as i32;
-        let y1 = ((self.pos.y + self.size.y - 0.001) / TILE).floor() as i32;
+    fn center(&self) -> Vec2 {
+        self.pos + self.size * 0.5
+    }
 
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                if map.solid(x, y) {
-                    return true;
-                }
-            }
+    fn swinging(&self) -> bool {
+        self.atk_t < ATK_TOTAL
+    }
+
+    fn attack_active(&self) -> bool {
+        self.atk_t >= ATK_START && self.atk_t <= ATK_END
+    }
+
+    fn sword_rect(&self) -> Rect {
+        let len = 30.0;
+        let x = if self.atk_dir > 0.0 { self.pos.x + self.size.x } else { self.pos.x - len };
+        Rect::new(x, self.pos.y - 2.0, len, self.size.y + 4.0)
+    }
+
+    fn hurt(&mut self, from_dir: f32) {
+        self.hp -= 1;
+        self.invuln = INVULN;
+        self.stun = 0.28;
+        self.atk_t = 99.0; // a hit cancels the swing
+        self.vel = vec2(from_dir * 170.0, -200.0);
+        self.on_ground = false;
+        if self.hp <= 0 {
+            self.dead = true;
         }
-        false
     }
 
     fn move_axis(&mut self, map: &Map, amount: f32, horizontal: bool) {
-        if amount.abs() < 0.0001 {
-            return;
-        }
-        let steps = (amount.abs() / STEP).ceil().max(1.0) as i32;
-        let part = amount / steps as f32;
-
-        for _ in 0..steps {
+        let size = self.size;
+        if move_box_axis(map, &mut self.pos, size, amount, horizontal) {
             if horizontal {
-                self.pos.x += part;
+                self.vel.x = 0.0;
             } else {
-                self.pos.y += part;
-            }
-
-            if self.collides(map) {
-                if horizontal {
-                    self.pos.x -= part;
-                    self.vel.x = 0.0;
-                } else {
-                    self.pos.y -= part;
-                    if part > 0.0 {
-                        self.on_ground = true;
-                    }
-                    self.vel.y = 0.0;
+                if amount > 0.0 {
+                    self.on_ground = true;
                 }
-                break;
+                self.vel.y = 0.0;
             }
         }
     }
 
-    fn update(&mut self, map: &Map, dir: f32, jump_pressed: bool, jump_held: bool) {
+    fn update(&mut self, map: &Map, inp: &Input) {
         self.prev = self.pos;
         let was_ground = self.on_ground;
 
         self.land = (self.land - 4.0 * DT).max(0.0);
         self.stretch = (self.stretch - 5.0 * DT).max(0.0);
+        self.invuln = (self.invuln - DT).max(0.0);
+        self.stun = (self.stun - DT).max(0.0);
+        self.atk_t += DT;
+        self.atk_buf = if inp.attack_pressed { ATK_BUFFER } else { (self.atk_buf - DT).max(0.0) };
+
+        let can_act = !self.dead && self.stun <= 0.0;
+        let dir = if can_act { inp.dir } else { 0.0 };
+        let jump_pressed = inp.jump_pressed && can_act;
+        let jump_held = inp.jump_held && can_act;
 
         self.coyote = if self.on_ground { COYOTE } else { (self.coyote - DT).max(0.0) };
         self.buffer = if jump_pressed { BUFFER } else { (self.buffer - DT).max(0.0) };
 
-        if dir != 0.0 {
+        if !can_act {
+            // knocked back or dead: keep the push, with a little drag
+            let drag = 300.0 * DT;
+            if self.vel.x > 0.0 {
+                self.vel.x = (self.vel.x - drag).max(0.0);
+            } else {
+                self.vel.x = (self.vel.x + drag).min(0.0);
+            }
+        } else if dir != 0.0 {
             self.vel.x += dir * ACCEL * DT;
             self.vel.x = self.vel.x.clamp(-MAX_SPEED, MAX_SPEED);
             self.facing = dir;
@@ -190,6 +279,14 @@ impl Player {
             self.vel.x = (self.vel.x - FRICTION * DT).max(0.0);
         } else {
             self.vel.x = (self.vel.x + FRICTION * DT).min(0.0);
+        }
+
+        // sword
+        if can_act && self.atk_buf > 0.0 && self.atk_t >= ATK_TOTAL {
+            self.atk_t = 0.0;
+            self.atk_dir = self.facing;
+            self.atk_buf = 0.0;
+            self.swing_id = self.swing_id.wrapping_add(1);
         }
 
         if self.buffer > 0.0 && self.coyote > 0.0 {
@@ -212,7 +309,7 @@ impl Player {
         self.move_axis(map, self.vel.x * DT, true);
 
         self.pos.y += 1.0;
-        if self.collides(map) {
+        if box_hits(map, self.pos, self.size) {
             self.on_ground = true;
         }
         self.pos.y -= 1.0;
@@ -224,10 +321,230 @@ impl Player {
             self.anim += self.vel.x.abs() * DT * 0.03;
         }
 
+        // fell into a pit: lose a mask and return to the start
         if self.pos.y > map.h as f32 * TILE + 100.0 {
-            *self = Player::new();
+            self.hp -= 1;
+            if self.hp <= 0 {
+                self.dead = true;
+                self.vel = Vec2::ZERO;
+                self.pos.y = map.h as f32 * TILE + 100.0;
+            } else {
+                let keep = self.hp;
+                *self = Player::new();
+                self.hp = keep;
+                self.invuln = INVULN;
+            }
         }
     }
+}
+
+// ---------- enemy ----------
+struct Enemy {
+    pos: Vec2,
+    vel: Vec2,
+    size: Vec2,
+    hp: i32,
+    dir: f32,
+    stun: f32,
+    flash: f32,
+    hit_by: u32,
+    alive: bool,
+    anim: f32,
+}
+
+impl Enemy {
+    fn new(tile_x: f32, ground_y: f32) -> Self {
+        let size = vec2(18.0, 12.0);
+        Self {
+            pos: vec2(tile_x * TILE, ground_y - size.y),
+            vel: Vec2::ZERO,
+            size,
+            hp: 3,
+            dir: -1.0,
+            stun: 0.0,
+            flash: 0.0,
+            hit_by: 0,
+            alive: true,
+            anim: tile_x, // desynchronise the leg animation
+        }
+    }
+
+    fn rect(&self) -> Rect {
+        Rect::new(self.pos.x, self.pos.y, self.size.x, self.size.y)
+    }
+
+    fn center(&self) -> Vec2 {
+        self.pos + self.size * 0.5
+    }
+
+    fn update(&mut self, map: &Map) {
+        self.anim += DT;
+        self.flash = (self.flash - DT).max(0.0);
+        self.stun = (self.stun - DT).max(0.0);
+        self.vel.y = (self.vel.y + GRAVITY * DT).min(MAX_FALL);
+
+        let mut on_ground = false;
+        if self.stun > 0.0 {
+            let drag = 450.0 * DT;
+            if self.vel.x > 0.0 {
+                self.vel.x = (self.vel.x - drag).max(0.0);
+            } else {
+                self.vel.x = (self.vel.x + drag).min(0.0);
+            }
+        } else {
+            self.vel.x = self.dir * ENEMY_SPEED;
+        }
+
+        let size = self.size;
+        let vy = self.vel.y;
+        if move_box_axis(map, &mut self.pos, size, vy * DT, false) {
+            if vy > 0.0 {
+                on_ground = true;
+            }
+            self.vel.y = 0.0;
+        }
+        if move_box_axis(map, &mut self.pos, size, self.vel.x * DT, true) {
+            self.vel.x = 0.0;
+            if self.stun <= 0.0 {
+                self.dir = -self.dir; // bumped into a wall
+            }
+        }
+
+        // turn around at ledges
+        if on_ground && self.stun <= 0.0 {
+            let ahead = if self.dir > 0.0 { self.pos.x + self.size.x + 1.0 } else { self.pos.x - 1.0 };
+            let tx = (ahead / TILE).floor() as i32;
+            let ty = ((self.pos.y + self.size.y + 2.0) / TILE).floor() as i32;
+            if !map.solid(tx, ty) {
+                self.dir = -self.dir;
+            }
+        }
+    }
+}
+
+fn spawn_enemies() -> Vec<Enemy> {
+    // (tile x, ground height in pixels): ground is y = 448, platforms are at their top edge
+    [(12.0, 448.0), (26.0, 448.0), (33.0, 288.0), (47.0, 352.0), (53.0, 448.0), (65.0, 304.0)]
+        .iter()
+        .map(|&(x, y)| Enemy::new(x, y))
+        .collect()
+}
+
+// ---------- effects ----------
+struct Particle {
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+    max: f32,
+    size: f32,
+    color: Color,
+    grav: f32,
+}
+
+struct Fx {
+    particles: Vec<Particle>,
+    hitstop: f32,
+    shake: f32,
+}
+
+impl Fx {
+    fn new() -> Self {
+        Self { particles: Vec::new(), hitstop: 0.0, shake: 0.0 }
+    }
+
+    fn spawn(&mut self, pos: Vec2, vel: Vec2, life: f32, size: f32, color: Color, grav: f32) {
+        if self.particles.len() < 250 {
+            self.particles.push(Particle { pos, vel, life, max: life, size, color, grav });
+        }
+    }
+
+    fn sparks(&mut self, pos: Vec2, dir: f32) {
+        for _ in 0..9 {
+            let a = rand::gen_range(-0.9f32, 0.9);
+            let sp = rand::gen_range(70.0f32, 190.0);
+            let v = vec2(dir * a.cos() * sp, a.sin() * sp - 25.0);
+            self.spawn(pos, v, rand::gen_range(0.18f32, 0.35), 2.0, Color::new(0.95, 0.92, 1.0, 1.0), 300.0);
+        }
+    }
+
+    fn burst(&mut self, pos: Vec2, color: Color) {
+        for _ in 0..20 {
+            let a = rand::gen_range(0.0f32, std::f32::consts::TAU);
+            let sp = rand::gen_range(40.0f32, 170.0);
+            let v = vec2(a.cos() * sp, a.sin() * sp - 40.0);
+            self.spawn(pos, v, rand::gen_range(0.3f32, 0.7), rand::gen_range(1.5f32, 3.2), color, 380.0);
+        }
+    }
+
+    fn update(&mut self) {
+        for p in self.particles.iter_mut() {
+            p.pos += p.vel * DT;
+            p.vel.y += p.grav * DT;
+            p.life -= DT;
+        }
+        self.particles.retain(|p| p.life > 0.0);
+    }
+}
+
+// One fixed 60 Hz logic step. Returns false if the step was skipped (hit-stop freeze).
+fn step(map: &Map, player: &mut Player, enemies: &mut Vec<Enemy>, fx: &mut Fx, inp: &Input) -> bool {
+    if fx.hitstop > 0.0 {
+        fx.hitstop -= DT;
+        player.prev = player.pos;
+        fx.update();
+        return false;
+    }
+
+    player.update(map, inp);
+    for e in enemies.iter_mut() {
+        e.update(map);
+    }
+
+    // sword hits
+    if player.attack_active() && !player.dead {
+        let sr = player.sword_rect();
+        let dirx = player.atk_dir;
+        let swing = player.swing_id;
+        for e in enemies.iter_mut() {
+            if e.alive && e.hit_by != swing && sr.overlaps(&e.rect()) {
+                e.hit_by = swing;
+                e.hp -= 1;
+                e.vel = vec2(dirx * 150.0, -100.0);
+                e.stun = 0.28;
+                e.flash = 0.12;
+                let at = e.center();
+                fx.sparks(at, dirx);
+                player.vel.x -= dirx * 60.0; // small recoil
+                if e.hp <= 0 {
+                    e.alive = false;
+                    fx.burst(at, Color::new(0.55, 0.32, 0.75, 1.0));
+                    fx.hitstop = 0.10;
+                    fx.shake = 4.0;
+                } else {
+                    fx.hitstop = 0.06;
+                    fx.shake = 2.0;
+                }
+            }
+        }
+    }
+
+    // enemy touches the player
+    if !player.dead && player.invuln <= 0.0 {
+        let pr = Rect::new(player.pos.x + 1.0, player.pos.y + 2.0, player.size.x - 2.0, player.size.y - 3.0);
+        let hit = enemies.iter().find(|e| e.alive && pr.overlaps(&e.rect())).map(|e| e.center());
+        if let Some(from) = hit {
+            let dirx = if player.center().x >= from.x { 1.0 } else { -1.0 };
+            player.hurt(dirx);
+            let at = player.center();
+            fx.burst(at, Color::new(0.9, 0.88, 0.95, 1.0));
+            fx.hitstop = 0.12;
+            fx.shake = 5.0;
+        }
+    }
+
+    enemies.retain(|e| e.alive);
+    fx.update();
+    true
 }
 
 // ---------- input helpers ----------
@@ -280,17 +597,18 @@ fn pointer_pressed() -> Option<Vec2> {
     None
 }
 
-fn button_rects() -> (Rect, Rect, Rect) {
+fn button_rects() -> (Rect, Rect, Rect, Rect) {
     let sh = screen_height();
     let sw = screen_width();
     let s = (sh * 0.24).max(90.0);
     let m = s * 0.35;
     let y = sh - s - m;
-    (
-        Rect::new(m, y, s, s),
-        Rect::new(m * 2.0 + s, y, s, s),
-        Rect::new(sw - s * 1.3 - m, y - s * 0.1, s * 1.3, s * 1.3),
-    )
+    let left = Rect::new(m, y, s, s);
+    let right = Rect::new(m * 2.0 + s, y, s, s);
+    let jump = Rect::new(sw - s * 1.3 - m, y - s * 0.1, s * 1.3, s * 1.3);
+    let a = s * 1.05;
+    let attack = Rect::new(jump.x - a - m * 0.45, jump.y + jump.h - a, a, a);
+    (left, right, jump, attack)
 }
 
 fn pause_rect() -> Rect {
@@ -446,12 +764,13 @@ fn draw_controls(ui: &Ui, font: &Option<Font>) {
     ui.text_center(font, "TOUCH", cx, 112.0, 11.0, PURPLE);
     ui.text_center(font, "LEFT / RIGHT BUTTONS  -  MOVE", cx, 134.0, 14.0, ASH);
     ui.text_center(font, "BIG BUTTON  -  JUMP  (HOLD FOR HIGHER)", cx, 156.0, 14.0, ASH);
-    ui.text_center(font, "TOP-RIGHT BUTTON  -  PAUSE", cx, 178.0, 14.0, ASH);
+    ui.text_center(font, "SWORD BUTTON  -  ATTACK", cx, 178.0, 14.0, ASH);
+    ui.text_center(font, "TOP-RIGHT BUTTON  -  PAUSE", cx, 200.0, 14.0, ASH);
 
-    ui.text_center(font, "KEYBOARD", cx, 214.0, 11.0, PURPLE);
-    ui.text_center(font, "A / D  MOVE     SPACE / Z  JUMP     ESC / P  PAUSE", cx, 236.0, 13.0, ASH);
+    ui.text_center(font, "KEYBOARD", cx, 232.0, 11.0, PURPLE);
+    ui.text_center(font, "A / D  MOVE    SPACE / Z  JUMP    X / J  ATTACK    ESC / P  PAUSE", cx, 252.0, 12.0, ASH);
 
-    draw_menu_button(ui, font, "BACK", 292.0, true, true);
+    draw_menu_button(ui, font, "BACK", 296.0, true, true);
 }
 
 fn draw_pause(ui: &Ui, font: &Option<Font>) {
@@ -471,17 +790,15 @@ fn draw_touch_button(r: Rect, held: bool) {
 
 fn draw_touch_ui(
     font: &Option<Font>,
-    lb: Rect,
-    rb: Rect,
-    jb: Rect,
+    btn: &(Rect, Rect, Rect, Rect),
     pb: Rect,
-    left: bool,
-    right: bool,
-    jump: bool,
+    held: (bool, bool, bool, bool),
 ) {
-    draw_touch_button(lb, left);
-    draw_touch_button(rb, right);
-    draw_touch_button(jb, jump);
+    let (lb, rb, jb, ab) = *btn;
+    draw_touch_button(lb, held.0);
+    draw_touch_button(rb, held.1);
+    draw_touch_button(jb, held.2);
+    draw_touch_button(ab, held.3);
     draw_touch_button(pb, false);
 
     let c = Color::new(1.0, 1.0, 1.0, 0.8);
@@ -500,11 +817,48 @@ fn draw_touch_ui(
         TextParams { font: font.as_ref(), font_size: px, color: c, ..Default::default() },
     );
 
+    // sword icon
+    let ac = ab.center();
+    let k = ab.w * 0.24;
+    let th = (ab.w * 0.07).max(3.0);
+    draw_line(ac.x - k, ac.y + k, ac.x + k, ac.y - k, th, c); // blade
+    draw_line(ac.x - k * 0.55 - k * 0.38, ac.y + k * 0.55 - k * 0.38,
+              ac.x - k * 0.55 + k * 0.38, ac.y + k * 0.55 + k * 0.38, th, c); // guard
+    draw_line(ac.x - k, ac.y + k, ac.x - k * 1.35, ac.y + k * 1.35, th * 1.3, c); // handle
+
     let bw = pb.w * 0.13;
     let bh = pb.h * 0.46;
     let cy = pb.y + pb.h * 0.5 - bh * 0.5;
     draw_rectangle(pb.x + pb.w * 0.5 - bw * 1.6, cy, bw, bh, c);
     draw_rectangle(pb.x + pb.w * 0.5 + bw * 0.6, cy, bw, bh, c);
+}
+
+fn draw_hud(ui: &Ui, hero: &Option<Texture2D>, hp: i32) {
+    for i in 0..MAX_HP {
+        let col = if i < hp { WHITE } else { Color::new(1.0, 1.0, 1.0, 0.13) };
+        let x = 26.0 + i as f32 * 22.0;
+        let y = 16.0;
+        match hero {
+            Some(tex) => draw_texture_ex(
+                tex,
+                ui.x(x),
+                ui.y(y),
+                col,
+                DrawTextureParams {
+                    dest_size: Some(vec2(18.0 * ui.s, 16.5 * ui.s)),
+                    source: Some(Rect::new(28.0, 34.0, 72.0, 66.0)),
+                    ..Default::default()
+                },
+            ),
+            None => ui.disc(x + 9.0, y + 8.0, 7.0, col),
+        }
+    }
+}
+
+fn draw_death(ui: &Ui, font: &Option<Font>, t: f32) {
+    let a = ((t - 0.4) / 0.7).clamp(0.0, 1.0);
+    draw_rectangle(0.0, 0.0, screen_width(), screen_height(), Color::new(0.0, 0.0, 0.0, 0.62 * a));
+    ui.text_center(font, "YOU DIED", vw() * 0.5, H * 0.5 + 12.0, 44.0, Color::new(0.95, 0.93, 1.0, a));
 }
 
 // ---------- world drawing (low-res render target) ----------
@@ -548,16 +902,28 @@ fn draw_player(p: &Player, pos: Vec2, cam: Vec2, hero: &Option<Texture2D>) {
     let sy = 1.0 - 0.20 * p.land + 0.14 * p.stretch + breathe;
     let (w, h) = (38.0 * sx, 38.0 * sy);
 
-    let cx = x + p.size.x * 0.5;
+    // lunge forward during a swing
+    let swing_k = if p.swinging() { 1.0 - p.atk_t / ATK_TOTAL } else { 0.0 };
+    let cx = x + p.size.x * 0.5 + p.atk_dir * 3.0 * swing_k;
     let bottom = y + 28.0 - bob;
-    let lean = (p.vel.x / MAX_SPEED) * 0.07;
+    let lean = (p.vel.x / MAX_SPEED) * 0.07 + p.atk_dir * 0.16 * swing_k;
+
+    // blink while invulnerable, fade out when dead
+    let mut alpha = 1.0;
+    if p.invuln > 0.0 && ((get_time() * 16.0) as i32) % 2 == 0 {
+        alpha = 0.35;
+    }
+    if p.dead {
+        alpha = 0.55;
+    }
+    let tint = Color::new(1.0, 1.0, 1.0, alpha);
 
     match hero {
         Some(tex) => draw_texture_ex(
             tex,
             cx - w * 0.5,
             bottom - h,
-            WHITE,
+            tint,
             DrawTextureParams {
                 dest_size: Some(vec2(w, h)),
                 flip_x: p.facing < 0.0,
@@ -565,11 +931,67 @@ fn draw_player(p: &Player, pos: Vec2, cam: Vec2, hero: &Option<Texture2D>) {
                 ..Default::default()
             },
         ),
-        None => draw_rectangle(x, y, p.size.x, p.size.y, WHITE),
+        None => draw_rectangle(x, y, p.size.x, p.size.y, tint),
     }
 }
 
-fn draw_world(map: &Map, player: &Player, pos: Vec2, cam: Vec2, hero: &Option<Texture2D>) {
+fn draw_slash(p: &Player, pos: Vec2, cam: Vec2) {
+    let end = ATK_END + 0.06;
+    if p.atk_t < ATK_START - 0.02 || p.atk_t > end {
+        return;
+    }
+    let prog = ((p.atk_t - ATK_START) / (end - ATK_START)).clamp(0.0, 1.0);
+    let alpha = (1.0 - prog).powf(0.55);
+    let c = vec2(
+        pos.x.round() - cam.x + p.size.x * 0.5 + p.atk_dir * 5.0,
+        pos.y.round() - cam.y + p.size.y * 0.5,
+    );
+    let reach = 27.0 + prog * 5.0;
+    let a_min = -1.05f32;
+    let a_max = a_min + 2.1 * (prog * 2.4).min(1.0);
+    let n = 12;
+    let pt = |a: f32, r: f32| vec2(c.x + p.atk_dir * a.cos() * r, c.y + a.sin() * r);
+    for i in 0..n {
+        let t0 = i as f32 / n as f32;
+        let t1 = (i + 1) as f32 / n as f32;
+        let (a0, a1) = (a_min + (a_max - a_min) * t0, a_min + (a_max - a_min) * t1);
+        let (th0, th1) = ((std::f32::consts::PI * t0).sin().max(0.12) * 9.0, (std::f32::consts::PI * t1).sin().max(0.12) * 9.0);
+        let col = Color::new(1.0, 1.0, 1.0, alpha * (0.45 + 0.55 * t1));
+        let (o0, i0, o1, i1) = (pt(a0, reach), pt(a0, reach - th0), pt(a1, reach), pt(a1, reach - th1));
+        draw_triangle(o0, i0, o1, col);
+        draw_triangle(i0, i1, o1, col);
+    }
+}
+
+fn draw_enemy(e: &Enemy, cam: Vec2) {
+    let x = e.pos.x.round() - cam.x;
+    let y = e.pos.y.round() - cam.y;
+    let (w, h) = (e.size.x, e.size.y);
+    let flash = e.flash > 0.0;
+    let body = if flash { WHITE } else { Color::new(0.17, 0.14, 0.24, 1.0) };
+    let rim = if flash { WHITE } else { Color::new(0.52, 0.34, 0.70, 1.0) };
+    let moving = e.stun <= 0.0;
+
+    // legs
+    for i in 0..4 {
+        let lx = x + 3.5 + i as f32 * 3.8;
+        let ph = if moving { (e.anim * 13.0 + i as f32 * 1.7).sin() } else { 0.0 };
+        draw_line(lx, y + h - 3.0, lx + ph * 1.6, y + h, 1.0, rim);
+    }
+    // shell
+    let r = (h - 3.0) * 0.5;
+    draw_rectangle(x + 3.0, y + 1.0, w - 6.0, h - 3.0, body);
+    draw_circle(x + 4.0, y + 1.0 + r, r, body);
+    draw_circle(x + w - 4.0, y + 1.0 + r, r, body);
+    draw_line(x + 3.0, y + 1.0, x + w - 3.0, y + 1.0, 1.0, rim);
+    // eyes at the front
+    let front = if e.dir > 0.0 { x + w - 5.0 } else { x + 5.0 };
+    let eye = if flash { Color::new(0.2, 0.1, 0.3, 1.0) } else { Color::new(0.97, 0.92, 0.75, 1.0) };
+    draw_rectangle(front - 1.0, y + 3.0, 2.0, 2.0, eye);
+    draw_rectangle(front - e.dir * 4.0 - 1.0, y + 3.0, 2.0, 2.0, eye);
+}
+
+fn draw_world(map: &Map, player: &Player, pos: Vec2, cam: Vec2, hero: &Option<Texture2D>, enemies: &[Enemy], fx: &Fx) {
     clear_background(Color::from_rgba(8, 7, 12, 255));
     let t = get_time() as f32;
     let w = vw();
@@ -608,7 +1030,17 @@ fn draw_world(map: &Map, player: &Player, pos: Vec2, cam: Vec2, hero: &Option<Te
         draw_triangle(vec2(x, y - 5.0), vec2(x - 3.0, y + 3.0), vec2(x + 3.0, y + 3.0), Color::new(0.65, 0.3, 0.9, a));
     }
 
+    for e in enemies {
+        draw_enemy(e, cam);
+    }
     draw_player(player, pos, cam, hero);
+    draw_slash(player, pos, cam);
+
+    for p in &fx.particles {
+        let a = (p.life / p.max).clamp(0.0, 1.0);
+        let c = Color::new(p.color.r, p.color.g, p.color.b, a);
+        draw_rectangle((p.pos.x - cam.x).round(), (p.pos.y - cam.y).round(), p.size, p.size, c);
+    }
 }
 
 fn window_conf() -> Conf {
@@ -632,6 +1064,7 @@ fn cam_target(pos: Vec2, size: Vec2, map: &Map) -> Vec2 {
 #[macroquad::main(window_conf)]
 async fn main() {
     macroquad::file::set_pc_assets_folder("assets");
+    rand::srand((get_time() * 1000.0) as u64 + 7);
     // Missing files never crash the game: it falls back to a white box / the built-in font.
     let hero: Option<Texture2D> = load_texture("hero_idle.png").await.ok();
     if let Some(h) = &hero {
@@ -641,6 +1074,8 @@ async fn main() {
 
     let map = Map::demo();
     let mut player = Player::new();
+    let mut enemies = spawn_enemies();
+    let mut fx = Fx::new();
     let mut render_pos = player.pos;
     let mut cam_pos = cam_target(player.pos, player.size, &map);
 
@@ -651,7 +1086,9 @@ async fn main() {
     let mut state = GameState::Menu;
     let mut acc = 0.0_f32;
     let mut jump_pressed = false;
+    let mut attack_pressed = false;
     let mut input_lock = 0.0_f32;
+    let mut death_t = 0.0_f32;
 
     loop {
         if screen_height() < 1.0 || screen_width() < 1.0 {
@@ -663,7 +1100,6 @@ async fn main() {
         let want_w = (H * screen_width() / screen_height()).clamp(640.0, 960.0).round() as u32;
         if want_w != rt_w {
             rt_w = want_w;
-            set_vw(rt_w as f32);
             rt = render_target(rt_w, H as u32);
             rt.texture.set_filter(FilterMode::Nearest);
         }
@@ -672,9 +1108,10 @@ async fn main() {
         let dt = get_frame_time().min(0.1);
         let pressed = pointer_pressed();
         let pts = pointers();
-        let (lb, rb, jb) = button_rects();
+        let btn = button_rects();
+        let (lb, rb, jb, ab) = btn;
         let pb = pause_rect();
-        let (mut left_t, mut right_t, mut jump_t) = (false, false, false);
+        let mut held = (false, false, false, false);
 
         match state {
             GameState::Menu => {
@@ -683,10 +1120,14 @@ async fn main() {
                     || pressed.map_or(false, |p| menu_rect(206.0).contains(p));
                 if start {
                     player = Player::new();
+                    enemies = spawn_enemies();
+                    fx = Fx::new();
                     render_pos = player.pos;
                     cam_pos = cam_target(player.pos, player.size, &map);
                     acc = 0.0;
                     jump_pressed = false;
+                    attack_pressed = false;
+                    death_t = 0.0;
                     input_lock = 0.2;
                     state = GameState::Playing;
                 } else if pressed.map_or(false, |p| menu_rect(286.0).contains(p)) {
@@ -696,7 +1137,7 @@ async fn main() {
             GameState::Controls => {
                 if is_key_pressed(KeyCode::Escape)
                     || is_key_pressed(KeyCode::Backspace)
-                    || pressed.map_or(false, |p| menu_rect(292.0).contains(p))
+                    || pressed.map_or(false, |p| menu_rect(296.0).contains(p))
                 {
                     state = GameState::Menu;
                 }
@@ -721,39 +1162,47 @@ async fn main() {
                 if pause_tap || is_key_pressed(KeyCode::Escape) || is_key_pressed(KeyCode::P) {
                     state = GameState::Paused;
                     jump_pressed = false;
+                    attack_pressed = false;
                 } else {
                     if active {
-                        left_t = pts.iter().any(|p| lb.contains(p.pos));
-                        right_t = pts.iter().any(|p| rb.contains(p.pos));
-                        jump_t = pts.iter().any(|p| jb.contains(p.pos));
+                        held.0 = pts.iter().any(|p| lb.contains(p.pos));
+                        held.1 = pts.iter().any(|p| rb.contains(p.pos));
+                        held.2 = pts.iter().any(|p| jb.contains(p.pos));
+                        held.3 = pts.iter().any(|p| ab.contains(p.pos));
                         if pts.iter().any(|p| p.started && jb.contains(p.pos)) {
                             jump_pressed = true;
                         }
+                        if pts.iter().any(|p| p.started && ab.contains(p.pos)) {
+                            attack_pressed = true;
+                        }
                     }
-                    if is_key_pressed(KeyCode::Space)
-                        || is_key_pressed(KeyCode::Z)
-                        || is_key_pressed(KeyCode::Up)
-                    {
+                    if is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Z) || is_key_pressed(KeyCode::Up) {
                         jump_pressed = true;
                     }
-                    let jump_held = jump_t
+                    if is_key_pressed(KeyCode::X) || is_key_pressed(KeyCode::J) || is_key_pressed(KeyCode::K) {
+                        attack_pressed = true;
+                    }
+                    let jump_held = held.2
                         || is_key_down(KeyCode::Space)
                         || is_key_down(KeyCode::Z)
                         || is_key_down(KeyCode::Up);
 
                     let mut dir = 0.0;
-                    if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) || left_t {
+                    if is_key_down(KeyCode::A) || is_key_down(KeyCode::Left) || held.0 {
                         dir -= 1.0;
                     }
-                    if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) || right_t {
+                    if is_key_down(KeyCode::D) || is_key_down(KeyCode::Right) || held.1 {
                         dir += 1.0;
                     }
 
                     acc += dt;
                     let mut steps = 0;
                     while acc >= DT && steps < MAX_STEPS {
-                        player.update(&map, dir, jump_pressed, jump_held);
-                        jump_pressed = false;
+                        let inp = Input { dir, jump_pressed, jump_held, attack_pressed };
+                        if step(&map, &mut player, &mut enemies, &mut fx, &inp) {
+                            jump_pressed = false;
+                            attack_pressed = false;
+                        }
                         acc -= DT;
                         steps += 1;
                     }
@@ -766,6 +1215,24 @@ async fn main() {
 
                     let target = cam_target(render_pos, player.size, &map);
                     cam_pos += (target - cam_pos) * (1.0 - (-9.0 * dt).exp());
+                    fx.shake = (fx.shake - 25.0 * dt).max(0.0);
+
+                    // death: wait a moment, then restart the run
+                    if player.dead {
+                        death_t += dt;
+                        if death_t > 2.0 {
+                            player = Player::new();
+                            enemies = spawn_enemies();
+                            fx = Fx::new();
+                            render_pos = player.pos;
+                            cam_pos = cam_target(player.pos, player.size, &map);
+                            acc = 0.0;
+                            jump_pressed = false;
+                            attack_pressed = false;
+                            death_t = 0.0;
+                            input_lock = 0.3;
+                        }
+                    }
                 }
             }
         }
@@ -776,8 +1243,13 @@ async fn main() {
             let mut camera = Camera2D::from_display_rect(Rect::new(0.0, 0.0, vw(), H));
             camera.render_target = Some(rt.clone());
             set_camera(&camera);
-            let cam = vec2(cam_pos.x.round(), cam_pos.y.round());
-            draw_world(&map, &player, render_pos, cam, &hero);
+            let shake = if fx.shake > 0.2 {
+                vec2(rand::gen_range(-fx.shake, fx.shake), rand::gen_range(-fx.shake, fx.shake))
+            } else {
+                Vec2::ZERO
+            };
+            let cam = vec2((cam_pos.x + shake.x).round(), (cam_pos.y + shake.y).round());
+            draw_world(&map, &player, render_pos, cam, &hero, &enemies, &fx);
         }
 
         // ----- everything below is drawn at real screen resolution -----
@@ -802,8 +1274,17 @@ async fn main() {
         match state {
             GameState::Menu => draw_menu(&ui, &font, &hero),
             GameState::Controls => draw_controls(&ui, &font),
-            GameState::Playing => draw_touch_ui(&font, lb, rb, jb, pb, left_t, right_t, jump_t),
-            GameState::Paused => draw_pause(&ui, &font),
+            GameState::Playing => {
+                draw_hud(&ui, &hero, player.hp);
+                draw_touch_ui(&font, &btn, pb, held);
+                if player.dead {
+                    draw_death(&ui, &font, death_t);
+                }
+            }
+            GameState::Paused => {
+                draw_hud(&ui, &hero, player.hp);
+                draw_pause(&ui, &font);
+            }
         }
 
         next_frame().await;
