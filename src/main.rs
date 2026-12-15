@@ -723,8 +723,17 @@ async fn main() {
         .expect("Could not load hero_idle.png from the assets folder");
     hero.set_filter(FilterMode::Linear);
 
-    let cave_background = load_texture("cave_background.jpg").await
-        .expect("Could not load cave_background.jpg from the assets folder");
+    // GitHub currently stores this image as cave_background(1).jpg.
+    // Keep a generated fallback so a missing or unreadable image cannot crash startup.
+    let cave_background = match load_texture("cave_background(1).jpg").await {
+        Ok(texture) => texture,
+        Err(error) => {
+            eprintln!("Hollow: could not load cave background: {:?}", error);
+            Texture2D::from_image(&Image::gen_image_color(
+                2, 2, Color::from_rgba(16, 12, 24, 255)
+            ))
+        }
+    };
     cave_background.set_filter(FilterMode::Linear);
 
     let map = Map::demo();
