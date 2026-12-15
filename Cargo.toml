@@ -1,0 +1,25 @@
+[package]
+name = "hollow"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+macroquad = "0.4"
+
+[profile.dev]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+[package.metadata.android]
+package_name = "com.example.hollow"
+label = "Hollow"
+assets = "assets/"
+build_targets = ["aarch64-linux-android"]
+
+[package.metadata.android.activity_attributes]
+"android:screenOrientation" = "landscape"
