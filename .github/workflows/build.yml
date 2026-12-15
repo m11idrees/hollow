@@ -8,8 +8,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build APK
+        env:
+          KEYSTORE_B64: ${{ secrets.KEYSTORE_B64 }}
         run: |
-          docker run --rm -v "$PWD":/root/src -w /root/src notfl3/cargo-apk sh -c "rustup update stable && rustup default stable && rustup target add aarch64-linux-android && cargo quad-apk build --release && sh sign.sh"
+          docker run --rm -e KEYSTORE_B64 -v "$PWD":/root/src -w /root/src notfl3/cargo-apk sh -c "rustup update stable && rustup default stable && rustup target add aarch64-linux-android && cargo quad-apk build --release && sh sign.sh"
       - uses: actions/upload-artifact@v4
         with:
           name: hollow-apk
