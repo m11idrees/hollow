@@ -26,3 +26,4 @@ min_sdk_version = 26
 
 [package.metadata.android.activity_attributes]
 "android:screenOrientation" = "landscape"
+"android:exported" = "true"
