@@ -466,129 +466,100 @@ fn draw_button(r: Rect, held: bool) {
         Color::new(0.85, 0.75, 0.95, 0.5));
 }
 
-fn draw_tile(x: f32, y: f32, exposed_top: bool) {
-    // Dark stone body with subtle violet slate variation.
-    draw_rectangle(x, y, TILE, TILE, Color::new(0.105, 0.09, 0.135, 1.0));
-    draw_rectangle(x + 1.0, y + 4.0, TILE - 2.0, TILE - 5.0,
-        Color::new(0.13, 0.115, 0.16, 1.0));
-
-    // Rough, readable top rim on ledges.
-    if exposed_top {
-        draw_rectangle(x, y, TILE, 3.0, Color::new(0.34, 0.29, 0.40, 1.0));
-        draw_line(x, y + 1.0, x + TILE, y + 1.0, 1.0,
-            Color::new(0.62, 0.54, 0.69, 0.75));
-        draw_triangle(
-            vec2(x + 2.0, y + 3.0),
-            vec2(x + 6.0, y - 2.0),
-            vec2(x + 10.0, y + 3.0),
-            Color::new(0.28, 0.23, 0.34, 1.0),
-        );
-    }
-
-    // Cracks, mineral flecks and chipped stone.
-    draw_line(x + 3.0, y + 6.0, x + 6.0, y + 9.0, 0.8,
-        Color::new(0.025, 0.02, 0.035, 0.9));
-    draw_line(x + 6.0, y + 9.0, x + 5.0, y + 12.0, 0.7,
-        Color::new(0.025, 0.02, 0.035, 0.9));
-    draw_line(x + 10.0, y + 5.0, x + 13.0, y + 4.0, 0.7,
-        Color::new(0.55, 0.47, 0.62, 0.32));
-    draw_circle(x + 12.0, y + 11.0, 0.7,
-        Color::new(0.72, 0.55, 0.83, 0.45));
+fn tile_noise(x: i32, y: i32, salt: i32) -> f32 {
+    let mut n = x.wrapping_mul(374761393)
+        .wrapping_add(y.wrapping_mul(668265263))
+        .wrapping_add(salt.wrapping_mul(1442695041));
+    n = (n ^ (n >> 13)).wrapping_mul(1274126177);
+    ((n ^ (n >> 16)) & 0xffff) as f32 / 65535.0
 }
 
-fn draw_cave_background(cam: Vec2, time: f32) {
+fn draw_tile(x: f32, y: f32, tx: i32, ty: i32, exposed_top: bool) {
+    // Collision remains a simple 16x16 tile. Artwork is layered and irregular.
+    draw_rectangle(x, y, TILE, TILE, Color::new(0.055, 0.048, 0.073, 1.0));
+    draw_rectangle(x + 1.0, y + 4.0, TILE - 2.0, TILE - 5.0,
+        Color::new(0.105, 0.087, 0.135, 1.0));
+
+    // Uneven slate facets overlap the tile seams so the ground reads as rock,
+    // not as a checkerboard of identical squares.
+    let n0 = tile_noise(tx, ty, 1);
+    let n1 = tile_noise(tx, ty, 2);
+    let n2 = tile_noise(tx, ty, 3);
+    draw_ellipse(x + 4.0 + n0 * 3.0, y + 7.0 + n1 * 3.0,
+        5.0 + n2 * 2.0, 2.2 + n0, 0.0,
+        Color::new(0.17, 0.14, 0.21, 0.72));
+    draw_ellipse(x + 12.0 - n1 * 2.0, y + 12.0 - n2,
+        4.0 + n1, 2.0, 0.0,
+        Color::new(0.035, 0.03, 0.048, 0.8));
+
+    if exposed_top {
+        // Broken, rounded ledge lip with pale mineral highlights.
+        draw_rectangle(x, y, TILE, 2.0, Color::new(0.23, 0.19, 0.29, 1.0));
+        draw_ellipse(x + 4.0, y + 1.0, 5.5, 2.0, 0.0,
+            Color::new(0.39, 0.32, 0.46, 1.0));
+        draw_ellipse(x + 12.0, y + 1.5, 5.0, 2.2, 0.0,
+            Color::new(0.30, 0.25, 0.37, 1.0));
+        draw_line(x + 1.0, y, x + 6.0 + n0 * 3.0, y - 0.6, 0.8,
+            Color::new(0.72, 0.62, 0.77, 0.7));
+        draw_line(x + 8.0, y + 1.0, x + 14.0, y + 0.2, 0.65,
+            Color::new(0.58, 0.48, 0.66, 0.55));
+
+        // Tiny mineral grains embedded in the top surface.
+        if n1 > 0.38 {
+            draw_circle(x + 3.0 + n2 * 8.0, y + 3.0, 0.8,
+                Color::new(0.82, 0.65, 0.91, 0.72));
+        }
+        if n2 > 0.68 {
+            draw_circle(x + 11.0, y + 4.0, 0.65,
+                Color::new(0.67, 0.55, 0.76, 0.65));
+        }
+    }
+
+    // Fine fractures vary by world tile, so they do not repeat as a pattern.
+    let cx = x + 3.0 + n1 * 7.0;
+    draw_line(cx, y + 6.0, cx + 2.0, y + 9.0, 0.65,
+        Color::new(0.018, 0.014, 0.027, 0.95));
+    draw_line(cx + 2.0, y + 9.0, cx + 1.0, y + 12.0, 0.65,
+        Color::new(0.018, 0.014, 0.027, 0.95));
+    draw_line(x + 9.0, y + 6.0, x + 13.0, y + 5.0, 0.55,
+        Color::new(0.55, 0.46, 0.64, 0.28));
+}
+
+fn draw_cave_background(cam: Vec2, time: f32, background: &Texture2D) {
     clear_background(Color::from_rgba(10, 8, 17, 255));
 
-    // Distant violet light well: layered soft-looking circles.
-    let glow_x = 330.0 - cam.x * 0.10;
-    let glow_y = 174.0 - cam.y * 0.07;
-    for i in (0..9).rev() {
-        let r = 118.0 - i as f32 * 10.0;
-        let a = 0.018 + (8 - i) as f32 * 0.004;
-        draw_circle(glow_x, glow_y, r,
-            Color::new(0.39, 0.20, 0.57, a));
-    }
+    // Authored 16:9 cave painting. Overscan leaves room for a restrained
+    // parallax drift without exposing empty edges on the camera movement.
+    let parallax_x = cam.x * 0.035;
+    let parallax_y = cam.y * 0.018;
+    draw_texture_ex(
+        background,
+        -80.0 - parallax_x,
+        -45.0 - parallax_y,
+        WHITE,
+        DrawTextureParams {
+            dest_size: Some(vec2(800.0, 450.0)),
+            ..Default::default()
+        },
+    );
 
-    // Distant cavern walls, moving more slowly than the gameplay layer.
-    for i in 0..11 {
-        let base_x = i as f32 * 92.0 - cam.x * 0.18;
-        let x = base_x.rem_euclid(1012.0) - 120.0;
-        let peak = 80.0 + ((i * 37) % 95) as f32;
-        let shade = 0.045 + (i % 3) as f32 * 0.009;
-        let rock = Color::new(shade + 0.025, shade + 0.018, shade + 0.055, 1.0);
-
-        draw_triangle(
-            vec2(x - 42.0, 310.0 - cam.y * 0.10),
-            vec2(x + 10.0, peak - cam.y * 0.10),
-            vec2(x + 68.0, 310.0 - cam.y * 0.10),
-            rock,
-        );
-        draw_rectangle(x - 35.0, 245.0 - cam.y * 0.10, 90.0, 115.0, rock);
-    }
-
-    // Tall luminous crystal silhouettes in the far distance.
-    for i in 0..5 {
-        let x = 72.0 + i as f32 * 145.0 - cam.x * 0.13;
-        let y = 252.0 - cam.y * 0.08;
-        let h = 105.0 + (i % 3) as f32 * 27.0;
-        let crystal = Color::new(0.24, 0.15, 0.34, 0.82);
-        draw_triangle(
-            vec2(x - 25.0, y),
-            vec2(x + 1.0, y - h),
-            vec2(x + 23.0, y),
-            crystal,
-        );
-        draw_triangle(
-            vec2(x + 1.0, y - h),
-            vec2(x + 8.0, y - h * 0.42),
-            vec2(x + 23.0, y),
-            Color::new(0.43, 0.25, 0.56, 0.48),
-        );
-        draw_line(x + 1.0, y - h + 8.0, x + 7.0, y - 8.0, 1.0,
-            Color::new(0.77, 0.52, 0.94, 0.22));
-    }
-
-    // Hanging stalactites across the ceiling.
-    for i in 0..15 {
-        let x = i as f32 * 53.0 - (cam.x * 0.30).rem_euclid(53.0);
-        let len = 24.0 + ((i * 19) % 55) as f32;
-        let width = 12.0 + ((i * 7) % 13) as f32;
-        let rock = Color::new(0.035, 0.028, 0.052, 1.0);
-        draw_triangle(
-            vec2(x - width, 0.0),
-            vec2(x, len),
-            vec2(x + width, 0.0),
-            rock,
-        );
-        draw_line(x, len - 3.0, x - 2.0, len - 12.0, 1.0,
-            Color::new(0.20, 0.15, 0.25, 0.55));
-    }
-
-    // Animated violet motes. Fixed deterministic positions avoid allocations.
+    // Keep a few living motes above the painted scene. Positions are
+    // deterministic and require no per-frame allocation.
     for i in 0..18 {
         let seed = i as f32;
-        let drift_x = (time * (5.0 + seed % 4.0) + seed * 71.0).rem_euclid(W + 40.0);
-        let x = drift_x - 20.0 - cam.x * (0.04 + (i % 3) as f32 * 0.015);
-        let bob = (time * (0.7 + seed * 0.035) + seed).sin() * 13.0;
-        let y = 42.0 + (i * 47 % 270) as f32 + bob - cam.y * 0.035;
-        let pulse = 0.45 + 0.35 * (time * 1.8 + seed).sin().abs();
-        let radius = 1.0 + (i % 3) as f32 * 0.55;
+        let drift_x = (time * (4.0 + seed % 3.0) + seed * 71.0)
+            .rem_euclid(W + 40.0);
+        let x = drift_x - 20.0;
+        let bob = (time * (0.65 + seed * 0.025) + seed).sin() * 10.0;
+        let y = 42.0 + (i * 47 % 270) as f32 + bob;
+        let pulse = 0.45 + 0.35 * (time * 1.7 + seed).sin().abs();
+        let radius = 0.8 + (i % 3) as f32 * 0.45;
 
-        draw_circle(x, y, radius * 3.2,
-            Color::new(0.60, 0.20, 0.85, 0.07 * pulse));
+        draw_circle(x, y, radius * 3.0,
+            Color::new(0.65, 0.25, 0.91, 0.075 * pulse));
         draw_circle(x, y, radius,
-            Color::new(0.86, 0.52, 1.0, 0.72 * pulse));
+            Color::new(0.88, 0.66, 1.0, 0.72 * pulse));
     }
-
-    // Foreground cave silhouettes frame the play space.
-    draw_triangle(
-        vec2(0.0, 0.0), vec2(0.0, 108.0), vec2(78.0, 0.0),
-        Color::new(0.025, 0.02, 0.038, 0.95),
-    );
-    draw_triangle(
-        vec2(W, 0.0), vec2(W, 116.0), vec2(W - 75.0, 0.0),
-        Color::new(0.025, 0.02, 0.038, 0.95),
-    );
 }
 
 fn draw_player(p: &Player, cam: Vec2, hero: &Texture2D) {
@@ -638,6 +609,29 @@ fn draw_enemy(enemy: &Enemy, cam: Vec2) {
     }
 }
 
+fn draw_slash_ribbon(center: Vec2, radius: f32, start: f32, sweep: f32,
+                     thickness: f32, color: Color, facing: f32) {
+    // A connected polygon ribbon gives a smooth curved blade trail rather
+    // than the old three disconnected straight lines.
+    let segments = 16;
+    for i in 0..segments {
+        let a0 = start + sweep * i as f32 / segments as f32;
+        let a1 = start + sweep * (i + 1) as f32 / segments as f32;
+        let p0 = vec2(a0.cos() * radius * facing, a0.sin() * radius);
+        let p1 = vec2(a1.cos() * radius * facing, a1.sin() * radius);
+        let q0 = vec2(a0.cos() * (radius - thickness) * facing,
+                      a0.sin() * (radius - thickness));
+        let q1 = vec2(a1.cos() * (radius - thickness) * facing,
+                      a1.sin() * (radius - thickness));
+        let v0 = center + p0;
+        let v1 = center + p1;
+        let u0 = center + q0;
+        let u1 = center + q1;
+        draw_triangle(v0, v1, u0, color);
+        draw_triangle(v1, u1, u0, color);
+    }
+}
+
 fn draw_sword_effect(player: &Player, cam: Vec2) {
     if player.attack_active <= 0.0 {
         return;
@@ -645,15 +639,31 @@ fn draw_sword_effect(player: &Player, cam: Vec2) {
 
     let x = player.pos.x - cam.x;
     let y = player.pos.y - cam.y;
-    let dir = player.facing;
+    let facing = player.facing;
+    let center = vec2(x + 7.0 + facing * 8.0, y + 12.0);
 
-    let start = vec2(x + 6.0 + dir * 5.0, y + 12.0);
-    let mid = vec2(x + 6.0 + dir * 25.0, y + 3.0);
-    let end = vec2(x + 6.0 + dir * 30.0, y + 19.0);
+    // 0..1 attack progress: arc grows through the swing and fades at recovery.
+    let progress = (1.0 - player.attack_active / 0.18).clamp(0.0, 1.0);
+    let sweep = (progress * 3.15).clamp(0.12, 3.15);
+    let start_angle = -2.05;
+    let fade = (1.0 - progress * 0.72).clamp(0.0, 1.0);
 
-    draw_line(start.x, start.y, mid.x, mid.y, 4.0, PURPLE);
-    draw_line(mid.x, mid.y, end.x, end.y, 3.0, ASH);
-    draw_line(start.x, start.y + 3.0, end.x, end.y + 3.0, 1.0, PURPLE);
+    draw_slash_ribbon(center, 35.0, start_angle, sweep, 9.0,
+        Color::new(0.62, 0.20, 0.95, 0.20 * fade), facing);
+    draw_slash_ribbon(center, 32.0, start_angle, sweep, 4.5,
+        Color::new(0.72, 0.34, 1.0, 0.78 * fade), facing);
+    draw_slash_ribbon(center, 29.0, start_angle, sweep, 1.8,
+        Color::new(0.94, 0.86, 1.0, 0.95 * fade), facing);
+
+    // Bright blade tip and a restrained impact glint near the active phase.
+    let tip_angle = start_angle + sweep;
+    let tip = center + vec2(tip_angle.cos() * 33.0 * facing,
+                            tip_angle.sin() * 33.0);
+    draw_circle(tip.x, tip.y, 2.0 * fade, WHITE);
+    if progress > 0.35 && progress < 0.78 {
+        draw_circle(tip.x, tip.y, 6.0,
+            Color::new(0.75, 0.35, 1.0, 0.18));
+    }
 }
 
 fn draw_health(player: &Player) {
@@ -664,8 +674,9 @@ fn draw_health(player: &Player) {
     }
 }
 
-fn draw_world(map: &Map, player: &Player, enemy: &Enemy, cam: Vec2, hero: &Texture2D, time: f32) {
-    draw_cave_background(cam, time);
+fn draw_world(map: &Map, player: &Player, enemy: &Enemy, cam: Vec2,
+              hero: &Texture2D, background: &Texture2D, time: f32) {
+    draw_cave_background(cam, time, background);
 
     let tx0 = (cam.x / TILE).floor().max(0.0) as usize;
     let tx1 = (((cam.x + W) / TILE).ceil() as usize + 1).min(map.w);
@@ -679,28 +690,14 @@ fn draw_world(map: &Map, player: &Player, enemy: &Enemy, cam: Vec2, hero: &Textu
                 draw_tile(
                     tx as f32 * TILE - cam.x,
                     ty as f32 * TILE - cam.y,
+                    tx as i32,
+                    ty as i32,
                     exposed_top,
                 );
             }
         }
     }
 
-    // Small glowing mineral clusters close to the playable terrain.
-    for i in 0..9 {
-        let world_x = 48.0 + i as f32 * 113.0;
-        let x = world_x - cam.x;
-        let y = 300.0 - (i % 3) as f32 * 34.0 - cam.y;
-        if x > -20.0 && x < W + 20.0 {
-            draw_triangle(
-                vec2(x, y - 7.0),
-                vec2(x - 4.0, y + 2.0),
-                vec2(x + 4.0, y + 2.0),
-                Color::new(0.43, 0.25, 0.58, 0.95),
-            );
-            draw_line(x, y - 4.0, x, y + 1.0, 1.0,
-                Color::new(0.82, 0.56, 0.98, 0.8));
-        }
-    }
 
     draw_enemy(enemy, cam);
     draw_player(player, cam, hero);
@@ -725,6 +722,10 @@ async fn main() {
     let hero = load_texture("hero_idle.png").await
         .expect("Could not load hero_idle.png from the assets folder");
     hero.set_filter(FilterMode::Linear);
+
+    let cave_background = load_texture("cave_background.jpg").await
+        .expect("Could not load cave_background.jpg from the assets folder");
+    cave_background.set_filter(FilterMode::Linear);
 
     let map = Map::demo();
     let mut player = Player::new();
@@ -891,7 +892,7 @@ async fn main() {
             GameState::Controls => draw_controls(),
             GameState::Playing | GameState::Paused => {
                 let cam = vec2(cam_pos.x.round(), cam_pos.y.round());
-                draw_world(&map, &player, &enemy, cam, &hero, world_time);
+                draw_world(&map, &player, &enemy, cam, &hero, &cave_background, world_time);
                 if state == GameState::Paused {
                     draw_pause();
                 }
