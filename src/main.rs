@@ -1164,12 +1164,18 @@ fn make_audio_wav(kind: u8, duration: f32) -> Vec<u8> {
         noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
         let n = ((noise >> 8) as f32 / 8_388_608.0) - 1.0;
         let v = if kind == 0 {
-            let breathe = 0.82 + 0.18 * (t * 0.56).sin();
-            (0.17 * (t * 345.575).sin()
-                + 0.10 * (t * 517.8 + (t * 0.69).sin()).sin()
-                + 0.055 * (t * 691.15).sin()
-                + 0.035 * (t * 1035.6 + (t * 0.44).sin()).sin())
-                * fade_in.min(fade_out) * breathe
+            // Audible mid-range gothic pad with a slow four-note motif.
+            // Frequencies stay above tiny-phone-speaker bass roll-off.
+            let beat = t.rem_euclid(7.0);
+            let note = if beat < 1.75 { 146.83 } else if beat < 3.5 { 174.61 }
+                else if beat < 5.25 { 130.81 } else { 196.00 };
+            let pulse = 0.78 + 0.22 * (t * 1.15).sin();
+            let pad = 0.19 * (t * note * 6.28318).sin()
+                + 0.12 * (t * note * 1.5 * 6.28318).sin()
+                + 0.08 * (t * note * 2.0 * 6.28318).sin()
+                + 0.05 * (t * note * 3.0 * 6.28318).sin();
+            let high = 0.09 * (t * note * 4.0 * 6.28318 + (t * 0.22).sin()).sin();
+            (pad + high) * pulse * fade_in.min(fade_out)
         } else {
             let e = fade_in * fade_out;
             match kind {
@@ -1245,6 +1251,7 @@ async fn main() {
 
     // Original synthesized ambience and effects; audio failures are non-fatal.
     let music = load_game_sound(0, 7.0).await;
+    if music.is_none() { eprintln!("Hollow: background music failed to decode; continuing without music"); }
     let footstep_sound = load_game_sound(1, 0.16).await;
     let jump_sound = load_game_sound(2, 0.28).await;
     let dash_sound = load_game_sound(3, 0.25).await;
@@ -1336,7 +1343,7 @@ async fn main() {
         if state == GameState::Playing {
             if !music_started {
                 if let Some(sound) = &music {
-                    macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: true, volume: 0.24 });
+                    macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: true, volume: 0.78 });
                 }
                 music_started = true;
             }
