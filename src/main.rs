@@ -1151,65 +1151,15 @@ async fn load_texture_safe(path: &str) -> Option<Texture2D> {
     }
 }
 
-// Small original synthesized WAVs keep audio self-contained: no external files or codecs.
-fn make_audio_wav(kind: u8, duration: f32) -> Vec<u8> {
-    let rate = 11025u32;
-    let count = (rate as f32 * duration) as u32;
-    let mut pcm = Vec::with_capacity(count as usize * 2);
-    let mut noise = 0x1234_5678u32;
-    for i in 0..count {
-        let t = i as f32 / rate as f32;
-        let fade_in = (t / 0.012).clamp(0.0, 1.0);
-        let fade_out = ((duration - t) / if kind == 0 { 0.75 } else { 0.085 }).clamp(0.0, 1.0);
-        noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
-        let n = ((noise >> 8) as f32 / 8_388_608.0) - 1.0;
-        let v = if kind == 0 {
-            // Audible mid-range gothic pad with a slow four-note motif.
-            // Frequencies stay above tiny-phone-speaker bass roll-off.
-            let beat = t.rem_euclid(7.0);
-            let note = if beat < 1.75 { 146.83 } else if beat < 3.5 { 174.61 }
-                else if beat < 5.25 { 130.81 } else { 196.00 };
-            let pulse = 0.78 + 0.22 * (t * 1.15).sin();
-            let pad = 0.19 * (t * note * 6.28318).sin()
-                + 0.12 * (t * note * 1.5 * 6.28318).sin()
-                + 0.08 * (t * note * 2.0 * 6.28318).sin()
-                + 0.05 * (t * note * 3.0 * 6.28318).sin();
-            let high = 0.09 * (t * note * 4.0 * 6.28318 + (t * 0.22).sin()).sin();
-            (pad + high) * pulse * fade_in.min(fade_out)
-        } else {
-            let e = fade_in * fade_out;
-            match kind {
-                1 => (0.48 * (t * (95.0 - 35.0 * t / duration) * 6.28318).sin() + 0.18 * n) * (-t * 24.0).exp(),
-                2 => (0.30 * (t * (180.0 + 280.0 * t / duration) * 6.28318).sin() + 0.12 * (t * 3267.0).sin()) * e,
-                3 => (0.28 * n + 0.28 * (t * (900.0 - 600.0 * t / duration) * 6.28318).sin()) * e,
-                4 => (0.22 * n + 0.24 * (t * (1200.0 - 850.0 * t / duration) * 6.28318).sin()) * e,
-                _ => (0.24 * n + 0.24 * (t * (700.0 - 400.0 * t / duration) * 6.28318).sin()) * e,
-            }
-        };
-        let sample = (v.clamp(-1.0, 1.0) * 32767.0) as i16;
-        pcm.extend_from_slice(&sample.to_le_bytes());
+// Load authored audio assets. A missing or unsupported file is non-fatal.
+async fn load_game_sound(path: &str) -> Option<macroquad::audio::Sound> {
+    match macroquad::audio::load_sound(path).await {
+        Ok(sound) => Some(sound),
+        Err(error) => {
+            eprintln!("Hollow: audio asset {} failed to load: {:?}", path, error);
+            None
+        }
     }
-    let data_len = pcm.len() as u32;
-    let mut wav = Vec::with_capacity(44 + pcm.len());
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36u32 + data_len).to_le_bytes());
-    wav.extend_from_slice(b"WAVEfmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&rate.to_le_bytes());
-    wav.extend_from_slice(&(rate * 2).to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_len.to_le_bytes());
-    wav.extend_from_slice(&pcm);
-    wav
-}
-
-async fn load_game_sound(kind: u8, duration: f32) -> Option<macroquad::audio::Sound> {
-    let bytes = make_audio_wav(kind, duration);
-    macroquad::audio::load_sound_from_bytes(&bytes).await.ok()
 }
 
 fn solid_texture(w: u16, h: u16, c: Color) -> Texture2D {
@@ -1249,16 +1199,26 @@ async fn main() {
 
     let font = load_ui_font().await;
 
-    // Original synthesized ambience and effects; audio failures are non-fatal.
-    let music = load_game_sound(0, 7.0).await;
-    if music.is_none() { eprintln!("Hollow: background music failed to decode; continuing without music"); }
-    let footstep_sound = load_game_sound(1, 0.16).await;
-    let jump_sound = load_game_sound(2, 0.28).await;
-    let dash_sound = load_game_sound(3, 0.25).await;
-    let sword_sound = load_game_sound(4, 0.30).await;
-    let enemy_sound = load_game_sound(5, 0.28).await;
+    // Authored gothic soundtrack and gameplay effects from assets/music and assets/sfx.
+    let music = load_game_sound("music/music_gothic_loop.ogg").await;
+    let footstep_sounds = vec![
+        load_game_sound("sfx/footstep_stone_01.wav").await,
+        load_game_sound("sfx/footstep_stone_02.wav").await,
+        load_game_sound("sfx/footstep_stone_03.wav").await,
+        load_game_sound("sfx/footstep_stone_04.wav").await,
+    ];
+    let jump_sound = load_game_sound("sfx/jump.wav").await;
+    let dash_sound = load_game_sound("sfx/dash.wav").await;
+    let flip_sound = load_game_sound("sfx/flip.wav").await;
+    let sword_sound = load_game_sound("sfx/sword_swing.wav").await;
+    let sword_hit_sound = load_game_sound("sfx/sword_hit.wav").await;
+    let enemy_sound = load_game_sound("sfx/enemy_attack.wav").await;
+    let landing_sound = load_game_sound("sfx/landing.wav").await;
+    let player_damage_sound = load_game_sound("sfx/player_damage.wav").await;
+    let death_sound = load_game_sound("sfx/death.wav").await;
     let mut music_started = false;
     let mut footstep_clock = 0.0f32;
+    let mut footstep_index = 0usize;
 
     let map = Map::demo();
     let mut player = Player::new();
@@ -1412,7 +1372,7 @@ async fn main() {
                 player.invuln = player.invuln.max(0.20);
             }
             if flip_request && player.dash_cooldown <= 0.0 {
-                if let Some(sound) = &dash_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.48 }); }
+                if let Some(sound) = &flip_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.70 }); }
                 player.vel.x = player.facing * 175.0;
                 player.vel.y = -390.0;
                 player.flip_timer = 0.32;
@@ -1432,7 +1392,10 @@ async fn main() {
                 enemy.update(&player);
 
                 if was_grounded && player.vel.y < -80.0 {
-                    if let Some(sound) = &jump_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.58 }); }
+                    if let Some(sound) = &jump_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.72 }); }
+                }
+                if !was_grounded && player.on_ground {
+                    if let Some(sound) = &landing_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.78 }); }
                 }
                 if old_attack <= 0.0 && player.attack_active > 0.0 {
                     if let Some(sound) = &sword_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.72 }); }
@@ -1453,6 +1416,7 @@ async fn main() {
 
                     if overlaps(sword_box, enemy_box) {
                         enemy.damage(player.facing);
+                        if let Some(sound) = &sword_hit_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.82 }); }
                         player.attack_hit = true;
                     }
                 }
@@ -1466,10 +1430,14 @@ async fn main() {
                     let player_box = Rect::new(player.pos.x, player.pos.y, player.size.x, player.size.y);
                     if overlaps(weapon_box, player_box) {
                         player.health -= 1;
+                        if let Some(sound) = &player_damage_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.78 }); }
                         player.invuln = 0.85;
                         player.vel.x = enemy.facing * 210.0;
                         player.vel.y = -210.0;
-                        if player.health <= 0 { player = Player::new(); }
+                        if player.health <= 0 {
+                            if let Some(sound) = &death_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.90 }); }
+                            player = Player::new();
+                        }
                     }
                 }
 
@@ -1480,11 +1448,13 @@ async fn main() {
 
                     if overlaps(player_box, enemy_box) {
                         player.health -= 1;
+                        if let Some(sound) = &player_damage_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.78 }); }
                         player.invuln = 0.85;
                         player.vel.x = if player.pos.x < enemy.pos.x { -190.0 } else { 190.0 };
                         player.vel.y = -190.0;
 
                         if player.health <= 0 {
+                            if let Some(sound) = &death_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.90 }); }
                             player = Player::new();
                         }
                     }
@@ -1499,7 +1469,10 @@ async fn main() {
                 footstep_clock += dt;
                 if footstep_clock >= 0.34 {
                     footstep_clock = 0.0;
-                    if let Some(sound) = &footstep_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.34 }); }
+                    if let Some(Some(sound)) = footstep_sounds.get(footstep_index % footstep_sounds.len()) {
+                        macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.58 });
+                    }
+                    footstep_index = (footstep_index + 1) % footstep_sounds.len();
                 }
             } else {
                 footstep_clock = 0.12;
