@@ -1151,9 +1151,102 @@ async fn load_texture_safe(path: &str) -> Option<Texture2D> {
     }
 }
 
-// Load authored audio assets. A missing or unsupported file is non-fatal.
+/// Walks every Ogg page and checks it is complete and that its checksum matches.
+/// This is very fast and catches cut-off or damaged files (e.g. an interrupted upload).
+fn ogg_pages_ok(b: &[u8]) -> Result<(), String> {
+    // Ogg CRC-32: polynomial 0x04C11DB7, no reflection, starts at 0.
+    let mut table = [0u32; 256];
+    for i in 0..256u32 {
+        let mut r = i << 24;
+        for _ in 0..8 {
+            r = if r & 0x8000_0000 != 0 { (r << 1) ^ 0x04C1_1DB7 } else { r << 1 };
+        }
+        table[i as usize] = r;
+    }
+
+    let mut pos = 0usize;
+    while pos < b.len() {
+        if b.len() - pos < 27 || &b[pos..pos + 4] != b"OggS" {
+            return Err(format!("damaged Ogg data at byte {}", pos));
+        }
+        let segments = b[pos + 26] as usize;
+        let header = 27 + segments;
+        if b.len() - pos < header {
+            return Err("file is cut off".to_string());
+        }
+        let body: usize = b[pos + 27..pos + header].iter().map(|&x| x as usize).sum();
+        let end = pos + header + body;
+        if end > b.len() {
+            return Err("file is cut off (incomplete upload?)".to_string());
+        }
+
+        let stored = u32::from_le_bytes([b[pos + 22], b[pos + 23], b[pos + 24], b[pos + 25]]);
+        let mut crc = 0u32;
+        for (i, &byte) in b[pos..end].iter().enumerate() {
+            let byte = if (22..26).contains(&i) { 0 } else { byte };
+            crc = (crc << 8) ^ table[(((crc >> 24) as u8) ^ byte) as usize];
+        }
+        if crc != stored {
+            return Err(format!("damaged Ogg data (bad checksum at byte {})", pos));
+        }
+        pos = end;
+    }
+    Ok(())
+}
+
+/// Checks an audio file before macroquad decodes it.
+/// macroquad's decoder PANICS on bad data (and the release build aborts), so we only
+/// pass it files that we have already checked.
+fn audio_bytes_ok(bytes: &[u8]) -> Result<(), String> {
+    let is_ogg = bytes.starts_with(b"OggS");
+    if is_ogg {
+        ogg_pages_ok(bytes)?;
+    }
+
+    let mut reader = audrey::Reader::new(std::io::Cursor::new(bytes))
+        .map_err(|e| format!("not a readable WAV/OGG file ({:?})", e))?;
+
+    let desc = reader.description();
+    let channels = desc.channel_count();
+    if channels != 1 && channels != 2 {
+        return Err(format!("{} channels (only mono or stereo work)", channels));
+    }
+    let rate = desc.sample_rate();
+    if !(8_000..=192_000).contains(&rate) {
+        return Err(format!("odd sample rate {} Hz", rate));
+    }
+
+    // Short WAV effects are decoded completely; for long Ogg music the page checks
+    // above cover the whole file, so only the start is test-decoded.
+    let limit = if is_ogg { 16_384 } else { usize::MAX };
+    for (i, sample) in reader.samples::<f32>().enumerate() {
+        if sample.is_err() {
+            return Err("corrupt audio data".to_string());
+        }
+        if i >= limit {
+            break;
+        }
+    }
+    Ok(())
+}
+
+// Load authored audio assets. A missing, unreadable OR undecodable file is non-fatal:
+// the game just plays without that sound.
 async fn load_game_sound(path: &str) -> Option<macroquad::audio::Sound> {
-    match macroquad::audio::load_sound(path).await {
+    let bytes = match macroquad::file::load_file(path).await {
+        Ok(b) => b,
+        Err(error) => {
+            eprintln!("Hollow: audio asset {} could not be read: {:?}", path, error);
+            return None;
+        }
+    };
+
+    if let Err(why) = audio_bytes_ok(&bytes) {
+        eprintln!("Hollow: audio asset {} skipped: {}", path, why);
+        return None;
+    }
+
+    match macroquad::audio::load_sound_from_bytes(&bytes).await {
         Ok(sound) => Some(sound),
         Err(error) => {
             eprintln!("Hollow: audio asset {} failed to load: {:?}", path, error);
