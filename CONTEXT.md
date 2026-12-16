@@ -24,7 +24,7 @@ Last updated: 2026-12-16
 - Dash and flip are integrated into Player's fixed-step movement and retain collision checks.
 - Double-tap detection is performed from fresh touch starts and key-press events; the threshold is 0.27 seconds.
 - Enemy weapon is currently drawn procedurally as a polearm. No enemy sprite atlas yet.
-- Audio (background music, footsteps, jump, dash, sword and enemy swing sounds) is NOT implemented in this commit. Do not claim otherwise.
+- Authored audio is loaded from `assets/music/music_gothic_loop.ogg` and `assets/sfx/*.wav`; missing/unsupported files are non-fatal.
 - No save system, checkpoints, room transitions, bosses or multiple enemies.
 
 ## Testing status
@@ -42,8 +42,8 @@ Last updated: 2026-12-16
 
 
 ## Audio update (2026-12-16)
-- Added original synthesized in-game audio generated at runtime; no external audio files or additional asset downloads are required.
-- Added looping low gothic ambience music, footsteps while grounded and moving, jump, dash/flip swish, player sword swing, and enemy weapon swing sounds.
-- Audio initialization is non-fatal: if a sound cannot be created, the game continues silently rather than crashing.
-- Existing GitHub Actions signing setup is unchanged. The previous successful APK log confirmed it used the permanent KEYSTORE_B64 signing secret.
-- Audio update commit: 713c4af163f2a9879ddc3612e5aa070653b20e6c. Android build status must be checked before calling this tested.
+- Replaced the temporary synthesized audio with the uploaded authored assets: looping `assets/music/music_gothic_loop.ogg` plus WAV effects in `assets/sfx/`.
+- Loaded sounds: four rotating stone footsteps, jump, dash, flip, sword swing, sword hit, enemy attack, landing, player damage and death.
+- Audio file loading is non-fatal; a missing or unsupported asset logs a diagnostic and does not crash the game.
+- Music starts when gameplay begins and loops. Existing GitHub Actions signing setup is unchanged.
+- Integration commit: babcb6377ecfcc5985281f255c390835fff1513a. Android build must succeed and device playback still needs verification.
