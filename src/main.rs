@@ -705,6 +705,38 @@ fn draw_world(map: &Map, player: &Player, enemy: &Enemy, cam: Vec2,
     draw_health(player);
 }
 
+/// Loads a PNG/JPEG from the assets folder WITHOUT ever panicking.
+/// (macroquad's own `load_texture` panics if the image can't be decoded,
+/// which on Android shows up as "Something went wrong with Hollow".)
+async fn load_texture_safe(path: &str) -> Option<Texture2D> {
+    let bytes = match macroquad::file::load_file(path).await {
+        Ok(b) => b,
+        Err(e) => {
+            eprintln!("Hollow: could not read {}: {:?}", path, e);
+            return None;
+        }
+    };
+    match image::load_from_memory(&bytes) {
+        Ok(img) => {
+            let rgba = img.to_rgba8();
+            let (w, h) = (rgba.width(), rgba.height());
+            if w == 0 || h == 0 || w > 4096 || h > 4096 {
+                eprintln!("Hollow: {} has unusable size {}x{}", path, w, h);
+                return None;
+            }
+            Some(Texture2D::from_rgba8(w as u16, h as u16, &rgba.into_raw()))
+        }
+        Err(e) => {
+            eprintln!("Hollow: could not decode {}: {}", path, e);
+            None
+        }
+    }
+}
+
+fn solid_texture(w: u16, h: u16, c: Color) -> Texture2D {
+    Texture2D::from_image(&Image::gen_image_color(w, h, c))
+}
+
 fn window_conf() -> Conf {
     Conf {
         window_title: "Hollow".to_owned(),
@@ -719,21 +751,16 @@ fn window_conf() -> Conf {
 async fn main() {
     // Android reads from the packaged assets root; this also fixes desktop paths.
     macroquad::file::set_pc_assets_folder("assets");
-    let hero = load_texture("hero_idle.png").await
-        .expect("Could not load hero_idle.png from the assets folder");
+    let hero = load_texture_safe("hero_idle.png")
+        .await
+        .unwrap_or_else(|| solid_texture(16, 16, Color::from_rgba(200, 196, 210, 255)));
     hero.set_filter(FilterMode::Linear);
 
-    // GitHub currently stores this image as cave_background(1).jpg.
-    // Keep a generated fallback so a missing or unreadable image cannot crash startup.
-    let cave_background = match load_texture("cave_background(1).jpg").await {
-        Ok(texture) => texture,
-        Err(error) => {
-            eprintln!("Hollow: could not load cave background: {:?}", error);
-            Texture2D::from_image(&Image::gen_image_color(
-                2, 2, Color::from_rgba(16, 12, 24, 255)
-            ))
-        }
-    };
+    // GitHub stores this image as cave_background(1).jpg (keep the name exact).
+    // If it ever fails to load, a dark generated texture is used instead of crashing.
+    let cave_background = load_texture_safe("cave_background(1).jpg")
+        .await
+        .unwrap_or_else(|| solid_texture(2, 2, Color::from_rgba(16, 12, 24, 255)));
     cave_background.set_filter(FilterMode::Linear);
 
     let map = Map::demo();
