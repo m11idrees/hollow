@@ -1151,6 +1151,61 @@ async fn load_texture_safe(path: &str) -> Option<Texture2D> {
     }
 }
 
+// Small original synthesized WAVs keep audio self-contained: no external files or codecs.
+fn make_audio_wav(kind: u8, duration: f32) -> Vec<u8> {
+    let rate = 11025u32;
+    let count = (rate as f32 * duration) as u32;
+    let mut pcm = Vec::with_capacity(count as usize * 2);
+    let mut noise = 0x1234_5678u32;
+    for i in 0..count {
+        let t = i as f32 / rate as f32;
+        let fade_in = (t / 0.012).clamp(0.0, 1.0);
+        let fade_out = ((duration - t) / if kind == 0 { 0.75 } else { 0.085 }).clamp(0.0, 1.0);
+        noise = noise.wrapping_mul(1664525).wrapping_add(1013904223);
+        let n = ((noise >> 8) as f32 / 8_388_608.0) - 1.0;
+        let v = if kind == 0 {
+            let breathe = 0.82 + 0.18 * (t * 0.56).sin();
+            (0.17 * (t * 345.575).sin()
+                + 0.10 * (t * 517.8 + (t * 0.69).sin()).sin()
+                + 0.055 * (t * 691.15).sin()
+                + 0.035 * (t * 1035.6 + (t * 0.44).sin()).sin())
+                * fade_in.min(fade_out) * breathe
+        } else {
+            let e = fade_in * fade_out;
+            match kind {
+                1 => (0.48 * (t * (95.0 - 35.0 * t / duration) * 6.28318).sin() + 0.18 * n) * (-t * 24.0).exp(),
+                2 => (0.30 * (t * (180.0 + 280.0 * t / duration) * 6.28318).sin() + 0.12 * (t * 3267.0).sin()) * e,
+                3 => (0.28 * n + 0.28 * (t * (900.0 - 600.0 * t / duration) * 6.28318).sin()) * e,
+                4 => (0.22 * n + 0.24 * (t * (1200.0 - 850.0 * t / duration) * 6.28318).sin()) * e,
+                _ => (0.24 * n + 0.24 * (t * (700.0 - 400.0 * t / duration) * 6.28318).sin()) * e,
+            }
+        };
+        let sample = (v.clamp(-1.0, 1.0) * 32767.0) as i16;
+        pcm.extend_from_slice(&sample.to_le_bytes());
+    }
+    let data_len = pcm.len() as u32;
+    let mut wav = Vec::with_capacity(44 + pcm.len());
+    wav.extend_from_slice(b"RIFF");
+    wav.extend_from_slice(&(36u32 + data_len).to_le_bytes());
+    wav.extend_from_slice(b"WAVEfmt ");
+    wav.extend_from_slice(&16u32.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&1u16.to_le_bytes());
+    wav.extend_from_slice(&rate.to_le_bytes());
+    wav.extend_from_slice(&(rate * 2).to_le_bytes());
+    wav.extend_from_slice(&2u16.to_le_bytes());
+    wav.extend_from_slice(&16u16.to_le_bytes());
+    wav.extend_from_slice(b"data");
+    wav.extend_from_slice(&data_len.to_le_bytes());
+    wav.extend_from_slice(&pcm);
+    wav
+}
+
+async fn load_game_sound(kind: u8, duration: f32) -> Option<macroquad::audio::Sound> {
+    let bytes = make_audio_wav(kind, duration);
+    macroquad::audio::load_sound_from_bytes(&bytes).await.ok()
+}
+
 fn solid_texture(w: u16, h: u16, c: Color) -> Texture2D {
     Texture2D::from_image(&Image::gen_image_color(w, h, c))
 }
@@ -1187,6 +1242,16 @@ async fn main() {
     cave_background.set_filter(FilterMode::Linear);
 
     let font = load_ui_font().await;
+
+    // Original synthesized ambience and effects; audio failures are non-fatal.
+    let music = load_game_sound(0, 7.0).await;
+    let footstep_sound = load_game_sound(1, 0.16).await;
+    let jump_sound = load_game_sound(2, 0.28).await;
+    let dash_sound = load_game_sound(3, 0.25).await;
+    let sword_sound = load_game_sound(4, 0.30).await;
+    let enemy_sound = load_game_sound(5, 0.28).await;
+    let mut music_started = false;
+    let mut footstep_clock = 0.0f32;
 
     let map = Map::demo();
     let mut player = Player::new();
@@ -1269,6 +1334,12 @@ async fn main() {
         }
 
         if state == GameState::Playing {
+            if !music_started {
+                if let Some(sound) = &music {
+                    macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: true, volume: 0.24 });
+                }
+                music_started = true;
+            }
             let (lb, rb, jb, ab) = button_rects();
             let pts = pointers();
 
@@ -1325,6 +1396,7 @@ async fn main() {
             }
 
             if dash_request != 0.0 && player.dash_cooldown <= 0.0 {
+                if let Some(sound) = &dash_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.62 }); }
                 player.facing = dash_request;
                 player.vel.x = dash_request * 560.0;
                 player.vel.y = 0.0;
@@ -1333,6 +1405,7 @@ async fn main() {
                 player.invuln = player.invuln.max(0.20);
             }
             if flip_request && player.dash_cooldown <= 0.0 {
+                if let Some(sound) = &dash_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.48 }); }
                 player.vel.x = player.facing * 175.0;
                 player.vel.y = -390.0;
                 player.flip_timer = 0.32;
@@ -1345,8 +1418,21 @@ async fn main() {
 
             acc += dt;
             while acc >= DT {
+                let was_grounded = player.on_ground;
+                let old_attack = player.attack_active;
+                let old_enemy_attack = enemy.attack_timer;
                 player.update(&map, dir, jump_pressed, jump_held, attack_queued);
                 enemy.update(&player);
+
+                if was_grounded && player.vel.y < -80.0 {
+                    if let Some(sound) = &jump_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.58 }); }
+                }
+                if old_attack <= 0.0 && player.attack_active > 0.0 {
+                    if let Some(sound) = &sword_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.72 }); }
+                }
+                if old_enemy_attack >= 0.89 && enemy.attack_timer < 0.89 {
+                    if let Some(sound) = &enemy_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.60 }); }
+                }
 
                 // One hit per sword swing.
                 if player.attack_active > 0.0 && !player.attack_hit && enemy.alive {
@@ -1400,6 +1486,16 @@ async fn main() {
                 jump_pressed = false;
                 attack_queued = false;
                 acc -= DT;
+            }
+
+            if player.on_ground && player.vel.x.abs() > 35.0 {
+                footstep_clock += dt;
+                if footstep_clock >= 0.34 {
+                    footstep_clock = 0.0;
+                    if let Some(sound) = &footstep_sound { macroquad::audio::play_sound(sound, macroquad::audio::PlaySoundParams { looped: false, volume: 0.34 }); }
+                }
+            } else {
+                footstep_clock = 0.12;
             }
 
             let target = player.pos + player.size / 2.0 - vec2(view.w / 2.0, view.h / 2.0);
