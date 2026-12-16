@@ -120,6 +120,9 @@ struct Player {
     anim_time: f32,
     run_phase: f32,
     land_timer: f32,
+    dash_timer: f32,
+    dash_cooldown: f32,
+    flip_timer: f32,
 }
 
 impl Player {
@@ -140,6 +143,9 @@ impl Player {
             anim_time: 0.0,
             run_phase: 0.0,
             land_timer: 0.0,
+            dash_timer: 0.0,
+            dash_cooldown: 0.0,
+            flip_timer: 0.0,
         }
     }
 
@@ -202,6 +208,9 @@ impl Player {
         let vy_in = self.vel.y;
 
         self.invuln = (self.invuln - DT).max(0.0);
+        self.dash_timer = (self.dash_timer - DT).max(0.0);
+        self.dash_cooldown = (self.dash_cooldown - DT).max(0.0);
+        self.flip_timer = (self.flip_timer - DT).max(0.0);
         self.attack_active = (self.attack_active - DT).max(0.0);
         self.attack_cooldown = (self.attack_cooldown - DT).max(0.0);
 
@@ -223,28 +232,32 @@ impl Player {
             self.buffer = (self.buffer - DT).max(0.0);
         }
 
-        if dir != 0.0 {
-            self.vel.x += dir * ACCEL * DT;
-            self.vel.x = self.vel.x.clamp(-MAX_SPEED, MAX_SPEED);
-            self.facing = dir;
-        } else if self.vel.x > 0.0 {
-            self.vel.x = (self.vel.x - FRICTION * DT).max(0.0);
-        } else {
-            self.vel.x = (self.vel.x + FRICTION * DT).min(0.0);
+        if self.dash_timer <= 0.0 {
+            if dir != 0.0 {
+                self.vel.x += dir * ACCEL * DT;
+                self.vel.x = self.vel.x.clamp(-MAX_SPEED, MAX_SPEED);
+                self.facing = dir;
+            } else if self.vel.x > 0.0 {
+                self.vel.x = (self.vel.x - FRICTION * DT).max(0.0);
+            } else {
+                self.vel.x = (self.vel.x + FRICTION * DT).min(0.0);
+            }
         }
 
-        if self.buffer > 0.0 && self.coyote > 0.0 {
+        if self.dash_timer <= 0.0 && self.buffer > 0.0 && self.coyote > 0.0 {
             self.vel.y = JUMP_FORCE;
             self.buffer = 0.0;
             self.coyote = 0.0;
             self.on_ground = false;
         }
 
-        if !jump_held && self.vel.y < -200.0 {
+        if self.dash_timer <= 0.0 && !jump_held && self.vel.y < -200.0 {
             self.vel.y = -200.0;
         }
 
-        self.vel.y = (self.vel.y + GRAVITY * DT).min(MAX_FALL);
+        if self.dash_timer <= 0.0 {
+            self.vel.y = (self.vel.y + GRAVITY * DT).min(MAX_FALL);
+        }
 
         self.on_ground = false;
         self.move_axis(map, self.vel.y * DT, false);
@@ -281,6 +294,7 @@ struct Enemy {
     patrol_dir: f32,
     hurt_timer: f32,
     attack_timer: f32,
+    attack_windup: f32,
     alive: bool,
 }
 
@@ -294,6 +308,7 @@ impl Enemy {
             patrol_dir: 1.0,
             hurt_timer: 0.0,
             attack_timer: 0.0,
+            attack_windup: 0.0,
             alive: true,
         }
     }
@@ -305,6 +320,7 @@ impl Enemy {
 
         self.hurt_timer = (self.hurt_timer - DT).max(0.0);
         self.attack_timer = (self.attack_timer - DT).max(0.0);
+        self.attack_windup = (self.attack_windup - DT).max(0.0);
 
         let dx = player.pos.x - self.pos.x;
         let dy = (player.pos.y - self.pos.y).abs();
@@ -312,8 +328,11 @@ impl Enemy {
         if dx.abs() < 150.0 && dy < 55.0 {
             self.facing = if dx >= 0.0 { 1.0 } else { -1.0 };
 
-            if dx.abs() > 23.0 {
+            if dx.abs() > 34.0 {
                 self.pos.x += self.facing * 52.0 * DT;
+            } else if self.attack_timer <= 0.0 && self.attack_windup <= 0.0 {
+                self.attack_windup = 0.30;
+                self.attack_timer = 1.05;
             }
         } else {
             self.pos.x += self.patrol_dir * 32.0 * DT;
@@ -1029,6 +1048,17 @@ fn draw_enemy(enemy: &Enemy, cam: Vec2) {
     draw_circle(x + 6.0, y + 6.0, 1.5, PURPLE);
     draw_circle(x + 12.0, y + 6.0, 1.5, PURPLE);
 
+    // Rusted polearm, with a raised telegraph and forward thrust.
+    let wind = enemy.attack_windup > 0.0;
+    let thrust = enemy.attack_timer > 0.72 && enemy.attack_timer < 0.88;
+    let hand = vec2(x + 9.0, y + 15.0);
+    let tip = vec2(hand.x + enemy.facing * if thrust { 38.0 } else if wind { 31.0 } else { 24.0 },
+                    hand.y + if wind { -10.0 } else { 2.0 });
+    draw_line(hand.x, hand.y, tip.x, tip.y, 3.0, Color::new(0.24, 0.20, 0.19, 1.0));
+    draw_line(tip.x - enemy.facing * 5.0, tip.y - 3.0, tip.x, tip.y, 2.0, ASH);
+    draw_line(tip.x, tip.y, tip.x - enemy.facing * 5.0, tip.y + 3.0, 2.0, ASH);
+    if wind { draw_circle(hand.x + enemy.facing * 18.0, hand.y - 7.0, 3.0, PURPLE); }
+
     // Enemy health pips.
     for i in 0..3 {
         let c = if i < enemy.health { PURPLE } else { Color::new(0.22, 0.20, 0.25, 1.0) };
@@ -1172,6 +1202,9 @@ async fn main() {
     let mut cam_pos = Vec2::ZERO;
     let mut jump_pressed = false;
     let mut attack_queued = false;
+    let mut last_left_tap = -10.0f64;
+    let mut last_right_tap = -10.0f64;
+    let mut last_up_tap = -10.0f64;
 
     loop {
         let dt = get_frame_time().min(0.1);
@@ -1243,6 +1276,24 @@ async fn main() {
             let right_t = pts.iter().any(|p| rb.contains(p.pos));
             let jump_t = pts.iter().any(|p| jb.contains(p.pos));
             let jump_t_start = pts.iter().any(|p| p.started && jb.contains(p.pos));
+            let now = get_time();
+            let left_tap = pts.iter().any(|p| p.started && lb.contains(p.pos));
+            let right_tap = pts.iter().any(|p| p.started && rb.contains(p.pos));
+            let up_tap = jump_t_start || is_key_pressed(KeyCode::Up) || is_key_pressed(KeyCode::Space) || is_key_pressed(KeyCode::Z);
+            let mut dash_request = 0.0f32;
+            let mut flip_request = false;
+            if left_tap || is_key_pressed(KeyCode::A) || is_key_pressed(KeyCode::Left) {
+                if now - last_left_tap < 0.27 { dash_request = -1.0; }
+                last_left_tap = now;
+            }
+            if right_tap || is_key_pressed(KeyCode::D) || is_key_pressed(KeyCode::Right) {
+                if now - last_right_tap < 0.27 { dash_request = 1.0; }
+                last_right_tap = now;
+            }
+            if up_tap {
+                if now - last_up_tap < 0.27 { flip_request = true; }
+                last_up_tap = now;
+            }
             let attack_t_start = pts.iter().any(|p| p.started && ab.contains(p.pos));
             if is_key_pressed(KeyCode::X)
                 || is_key_pressed(KeyCode::K)
@@ -1273,6 +1324,25 @@ async fn main() {
                 dir += 1.0;
             }
 
+            if dash_request != 0.0 && player.dash_cooldown <= 0.0 {
+                player.facing = dash_request;
+                player.vel.x = dash_request * 560.0;
+                player.vel.y = 0.0;
+                player.dash_timer = 0.20;
+                player.dash_cooldown = 0.65;
+                player.invuln = player.invuln.max(0.20);
+            }
+            if flip_request && player.dash_cooldown <= 0.0 {
+                player.vel.x = player.facing * 175.0;
+                player.vel.y = -390.0;
+                player.flip_timer = 0.32;
+                player.dash_timer = 0.32;
+                player.dash_cooldown = 0.85;
+                player.invuln = player.invuln.max(0.32);
+                player.on_ground = false;
+                jump_pressed = false;
+            }
+
             acc += dt;
             while acc >= DT {
                 player.update(&map, dir, jump_pressed, jump_held, attack_queued);
@@ -1291,6 +1361,22 @@ async fn main() {
                     if overlaps(sword_box, enemy_box) {
                         enemy.damage(player.facing);
                         player.attack_hit = true;
+                    }
+                }
+
+                // Enemy weapon: telegraphed wind-up, active thrust, then recovery.
+                if enemy.alive && enemy.attack_timer > 0.72 && enemy.attack_timer < 0.88
+                    && enemy.attack_windup <= 0.0 && player.invuln <= 0.0 {
+                    let weapon_box = Rect::new(
+                        if enemy.facing > 0.0 { enemy.pos.x + enemy.size.x } else { enemy.pos.x - 30.0 },
+                        enemy.pos.y + 7.0, 30.0, 13.0);
+                    let player_box = Rect::new(player.pos.x, player.pos.y, player.size.x, player.size.y);
+                    if overlaps(weapon_box, player_box) {
+                        player.health -= 1;
+                        player.invuln = 0.85;
+                        player.vel.x = enemy.facing * 210.0;
+                        player.vel.y = -210.0;
+                        if player.health <= 0 { player = Player::new(); }
                     }
                 }
 
