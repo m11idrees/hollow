@@ -4,19 +4,6 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-macroquad = "0.4"
-# macroquad only decodes PNG/TGA by itself and PANICS on a JPEG.
-# This adds JPEG support so assets/cave_background(1).jpg can load.
-image = { version = "0.24", default-features = false, features = ["png", "jpeg"] }
-
-[profile.dev]
-opt-level = 2
-[package]
-name = "hollow"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
 # "audio" is OFF by default in macroquad 0.4. Without it, play_sound() silently does nothing.
 macroquad = { version = "0.4", features = ["audio"] }
 # Same decoder (and same features) macroquad's audio uses. We use it to check a sound
@@ -48,6 +35,4 @@ min_sdk_version = 26
 
 [package.metadata.android.activity_attributes]
 "android:screenOrientation" = "landscape"
-"android:exported" = "true"
-ion" = "landscape"
 "android:exported" = "true"
