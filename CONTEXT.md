@@ -39,3 +39,11 @@ Last updated: 2026-12-16
 - Keep changes lightweight for low-memory Android phones.
 - Be explicit about what was and was not compiled/tested.
 - Keep the gothic hand-inked visual direction: charcoal, bone-white and restrained violet. Avoid primitive triangle scenery.
+
+
+## Audio update (2026-12-16)
+- Added original synthesized in-game audio generated at runtime; no external audio files or additional asset downloads are required.
+- Added looping low gothic ambience music, footsteps while grounded and moving, jump, dash/flip swish, player sword swing, and enemy weapon swing sounds.
+- Audio initialization is non-fatal: if a sound cannot be created, the game continues silently rather than crashing.
+- Existing GitHub Actions signing setup is unchanged. The previous successful APK log confirmed it used the permanent KEYSTORE_B64 signing secret.
+- Audio update commit: 713c4af163f2a9879ddc3612e5aa070653b20e6c. Android build status must be checked before calling this tested.
