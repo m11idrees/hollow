@@ -1036,7 +1036,7 @@ impl Level {
                 // Secret breakable wall chamber at x=12..18, y=10..13
                 m.fill(10, 12, 19, 13, TILE_SOLID);
                 walls.push(BreakableWall::new(18.0, 9.0, 1.0, 3.0));
-                shards.push(SoulShard { pos: vec2(13.5 * TILE, 10.8 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(13.5 * TILE, 10.8 * TILE), collected: false, phase: 0.70 });
 
                 // Falling ceiling stalactites
                 falling_rocks.push(FallingRock::new(22.5, 2.0));
@@ -1049,19 +1049,19 @@ impl Level {
                 enemies.push(Enemy::spawn(EnemyKind::Warden, 68.0, 15.0, 62.0, 76.0));
                 enemies.push(Enemy::spawn(EnemyKind::Sentinel, 82.0, 17.0, 79.0, 87.0));
 
-                shards.push(SoulShard { pos: vec2(27.5 * TILE, 14.2 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(38.5 * TILE, 11.5 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(68.5 * TILE, 10.4 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(27.5 * TILE, 14.2 * TILE), collected: false, phase: 1.40 });
+                shards.push(SoulShard { pos: vec2(38.5 * TILE, 11.5 * TILE), collected: false, phase: 2.10 });
+                shards.push(SoulShard { pos: vec2(68.5 * TILE, 10.4 * TILE), collected: false, phase: 2.80 });
 
-                checkpoints.push(Checkpoint { pos: vec2(32.5 * TILE, 16.0 * TILE), activated: false });
-                checkpoints.push(Checkpoint { pos: vec2(61.5 * TILE, 15.0 * TILE), activated: false });
+                checkpoints.push(Checkpoint { pos: vec2(32.5 * TILE, 16.0 * TILE), spawn_pos: vec2(32.5 * TILE, 16.0 * TILE - 24.0), lit: false });
+                checkpoints.push(Checkpoint { pos: vec2(61.5 * TILE, 15.0 * TILE), spawn_pos: vec2(61.5 * TILE, 15.0 * TILE - 24.0), lit: false });
 
                 for &bx in &[7.0, 21.0, 34.0, 62.0, 76.0, 94.0] {
                     let by = if bx < 20.0 { 16.0 } else if bx < 24.0 { 17.0 } else if bx < 48.0 { 16.0 } else { 15.0 };
                     braziers.push(vec2(bx * TILE, by * TILE));
                 }
 
-                let bell = Some(IronBell { rect: Rect::new(68.0 * TILE, 7.2 * TILE, 26.0, 30.0), rung: false, ring_timer: 0.0 });
+                let bell = Some(IronBell { rect: Rect::new(68.0 * TILE, 7.2 * TILE, 26.0, 30.0), anchor_y: 2.0 * TILE, rung: false, sway_timer: 0.0 });
                 let gate = Some(Rect::new((w - 6) as f32 * TILE, 11.5 * TILE, 26.0, 56.0));
                 (m, bell, gate, vec2(4.5 * TILE, 16.0 * TILE - 24.0))
             }
@@ -1128,20 +1128,20 @@ impl Level {
                 enemies.push(Enemy::spawn(EnemyKind::Spitter, 87.0, 14.0, 81.0, 92.5));
 
                 // Underwater & aerial Soul Shards
-                shards.push(SoulShard { pos: vec2(26.5 * TILE, 19.5 * TILE), collected: false }); // sunken treasure!
-                shards.push(SoulShard { pos: vec2(46.0 * TILE, 10.6 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(67.0 * TILE, 20.5 * TILE), collected: false }); // deep underwater shard!
-                shards.push(SoulShard { pos: vec2(98.0 * TILE, 13.5 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(26.5 * TILE, 19.5 * TILE), collected: false, phase: 3.50 }); // sunken treasure!
+                shards.push(SoulShard { pos: vec2(46.0 * TILE, 10.6 * TILE), collected: false, phase: 4.20 });
+                shards.push(SoulShard { pos: vec2(67.0 * TILE, 20.5 * TILE), collected: false, phase: 4.90 }); // deep underwater shard!
+                shards.push(SoulShard { pos: vec2(98.0 * TILE, 13.5 * TILE), collected: false, phase: 5.60 });
 
-                checkpoints.push(Checkpoint { pos: vec2(40.0 * TILE, 15.0 * TILE), activated: false });
-                checkpoints.push(Checkpoint { pos: vec2(82.0 * TILE, 14.0 * TILE), activated: false });
+                checkpoints.push(Checkpoint { pos: vec2(40.0 * TILE, 15.0 * TILE), spawn_pos: vec2(40.0 * TILE, 15.0 * TILE - 24.0), lit: false });
+                checkpoints.push(Checkpoint { pos: vec2(82.0 * TILE, 14.0 * TILE), spawn_pos: vec2(82.0 * TILE, 14.0 * TILE - 24.0), lit: false });
 
                 for &bx in &[6.0, 39.0, 52.0, 81.0, 104.0] {
                     let by = if bx >= 80.0 && bx < 95.0 { 14.0 } else { 15.0 };
                     braziers.push(vec2(bx * TILE, by * TILE));
                 }
 
-                let bell = Some(IronBell { rect: Rect::new(66.5 * TILE, 9.2 * TILE, 26.0, 30.0), rung: false, ring_timer: 0.0 });
+                let bell = Some(IronBell { rect: Rect::new(66.5 * TILE, 9.2 * TILE, 26.0, 30.0), anchor_y: 2.0 * TILE, rung: false, sway_timer: 0.0 });
                 let gate = Some(Rect::new((w - 6) as f32 * TILE, 11.5 * TILE, 26.0, 56.0));
                 (m, bell, gate, vec2(4.5 * TILE, 15.0 * TILE - 24.0))
             }
@@ -1196,20 +1196,20 @@ impl Level {
                 enemies.push(Enemy::spawn(EnemyKind::Lancer, 95.0, 15.0, 85.0, 106.0));
                 enemies.push(Enemy::spawn(EnemyKind::Warden, 105.0, 15.0, 98.0, 110.0));
 
-                shards.push(SoulShard { pos: vec2(25.0 * TILE, 11.5 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(58.0 * TILE, 10.5 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(80.0 * TILE, 14.5 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(95.0 * TILE, 9.5 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(25.0 * TILE, 11.5 * TILE), collected: false, phase: 6.30 });
+                shards.push(SoulShard { pos: vec2(58.0 * TILE, 10.5 * TILE), collected: false, phase: 7.00 });
+                shards.push(SoulShard { pos: vec2(80.0 * TILE, 14.5 * TILE), collected: false, phase: 7.70 });
+                shards.push(SoulShard { pos: vec2(95.0 * TILE, 9.5 * TILE), collected: false, phase: 8.40 });
 
-                checkpoints.push(Checkpoint { pos: vec2(45.5 * TILE, 16.0 * TILE), activated: false });
-                checkpoints.push(Checkpoint { pos: vec2(85.5 * TILE, 15.0 * TILE), activated: false });
+                checkpoints.push(Checkpoint { pos: vec2(45.5 * TILE, 16.0 * TILE), spawn_pos: vec2(45.5 * TILE, 16.0 * TILE - 24.0), lit: false });
+                checkpoints.push(Checkpoint { pos: vec2(85.5 * TILE, 15.0 * TILE), spawn_pos: vec2(85.5 * TILE, 15.0 * TILE - 24.0), lit: false });
 
                 for &bx in &[8.0, 32.0, 47.0, 73.0, 86.0, 109.0] {
                     let by = if bx < 34.0 { 17.0 } else if bx < 76.0 { 16.0 } else { 15.0 };
                     braziers.push(vec2(bx * TILE, by * TILE));
                 }
 
-                let bell = Some(IronBell { rect: Rect::new(57.0 * TILE, 7.0 * TILE, 26.0, 30.0), rung: false, ring_timer: 0.0 });
+                let bell = Some(IronBell { rect: Rect::new(57.0 * TILE, 7.0 * TILE, 26.0, 30.0), anchor_y: 2.0 * TILE, rung: false, sway_timer: 0.0 });
                 let gate = Some(Rect::new((w - 6) as f32 * TILE, 11.5 * TILE, 26.0, 56.0));
                 (m, bell, gate, vec2(4.5 * TILE, 17.0 * TILE - 24.0))
             }
@@ -1267,7 +1267,7 @@ impl Level {
                 // Secret bone alcove
                 m.fill(42, 9, 49, 10, TILE_SOLID);
                 walls.push(BreakableWall::new(48.0, 6.0, 1.0, 3.0));
-                shards.push(SoulShard { pos: vec2(44.5 * TILE, 7.8 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(44.5 * TILE, 7.8 * TILE), collected: false, phase: 9.10 });
 
                 // Ceiling bone stalactites
                 falling_rocks.push(FallingRock::new(18.0, 2.0));
@@ -1281,19 +1281,19 @@ impl Level {
                 enemies.push(Enemy::spawn(EnemyKind::Spitter, 78.0, 14.0, 77.2, 79.8));
                 enemies.push(Enemy::spawn(EnemyKind::Stalker, 94.0, 16.0, 84.0, 106.0));
 
-                shards.push(SoulShard { pos: vec2(34.5 * TILE, 13.0 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(53.0 * TILE, 10.6 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(78.5 * TILE, 12.4 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(34.5 * TILE, 13.0 * TILE), collected: false, phase: 9.80 });
+                shards.push(SoulShard { pos: vec2(53.0 * TILE, 10.6 * TILE), collected: false, phase: 10.50 });
+                shards.push(SoulShard { pos: vec2(78.5 * TILE, 12.4 * TILE), collected: false, phase: 11.20 });
 
-                checkpoints.push(Checkpoint { pos: vec2(43.5 * TILE, 16.0 * TILE), activated: false });
-                checkpoints.push(Checkpoint { pos: vec2(83.5 * TILE, 16.0 * TILE), activated: false });
+                checkpoints.push(Checkpoint { pos: vec2(43.5 * TILE, 16.0 * TILE), spawn_pos: vec2(43.5 * TILE, 16.0 * TILE - 24.0), lit: false });
+                checkpoints.push(Checkpoint { pos: vec2(83.5 * TILE, 16.0 * TILE), spawn_pos: vec2(83.5 * TILE, 16.0 * TILE - 24.0), lit: false });
 
                 for &bx in &[6.0, 44.0, 66.0, 84.0, 108.0] {
                     let by = if bx < 26.0 { 17.0 } else { 16.0 };
                     braziers.push(vec2(bx * TILE, by * TILE));
                 }
 
-                let bell = Some(IronBell { rect: Rect::new(53.0 * TILE, 6.8 * TILE, 26.0, 30.0), rung: false, ring_timer: 0.0 });
+                let bell = Some(IronBell { rect: Rect::new(53.0 * TILE, 6.8 * TILE, 26.0, 30.0), anchor_y: 2.0 * TILE, rung: false, sway_timer: 0.0 });
                 let gate = Some(Rect::new((w - 6) as f32 * TILE, 12.5 * TILE, 26.0, 56.0));
                 (m, bell, gate, vec2(4.5 * TILE, 17.0 * TILE - 24.0))
             }
@@ -1341,20 +1341,20 @@ impl Level {
                 enemies.push(Enemy::spawn_wisp(86.0, 9.0));
                 enemies.push(Enemy::spawn(EnemyKind::Lancer, 104.0, 15.0, 97.0, 112.0));
 
-                shards.push(SoulShard { pos: vec2(31.5 * TILE, 13.2 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(48.0 * TILE, 10.2 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(77.5 * TILE, 11.2 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(105.0 * TILE, 9.5 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(31.5 * TILE, 13.2 * TILE), collected: false, phase: 11.90 });
+                shards.push(SoulShard { pos: vec2(48.0 * TILE, 10.2 * TILE), collected: false, phase: 12.60 });
+                shards.push(SoulShard { pos: vec2(77.5 * TILE, 11.2 * TILE), collected: false, phase: 13.30 });
+                shards.push(SoulShard { pos: vec2(105.0 * TILE, 9.5 * TILE), collected: false, phase: 14.00 });
 
-                checkpoints.push(Checkpoint { pos: vec2(41.0 * TILE, 12.0 * TILE), activated: false });
-                checkpoints.push(Checkpoint { pos: vec2(97.5 * TILE, 15.0 * TILE), activated: false });
+                checkpoints.push(Checkpoint { pos: vec2(41.0 * TILE, 12.0 * TILE), spawn_pos: vec2(41.0 * TILE, 12.0 * TILE - 24.0), lit: false });
+                checkpoints.push(Checkpoint { pos: vec2(97.5 * TILE, 15.0 * TILE), spawn_pos: vec2(97.5 * TILE, 15.0 * TILE - 24.0), lit: false });
 
                 for &bx in &[6.0, 40.0, 54.0, 77.0, 98.0, 111.0] {
                     let by = if bx >= 39.0 && bx <= 56.0 { 12.0 } else if bx == 77.0 { 13.0 } else if bx < 14.0 { 16.0 } else { 15.0 };
                     braziers.push(vec2(bx * TILE, by * TILE));
                 }
 
-                let bell = Some(IronBell { rect: Rect::new(76.5 * TILE, 7.2 * TILE, 26.0, 30.0), rung: false, ring_timer: 0.0 });
+                let bell = Some(IronBell { rect: Rect::new(76.5 * TILE, 7.2 * TILE, 26.0, 30.0), anchor_y: 2.0 * TILE, rung: false, sway_timer: 0.0 });
                 let gate = Some(Rect::new((w - 6) as f32 * TILE, 11.5 * TILE, 26.0, 56.0));
                 (m, bell, gate, vec2(4.5 * TILE, 16.0 * TILE - 24.0))
             }
@@ -1416,20 +1416,20 @@ impl Level {
                 enemies.push(Enemy::spawn(EnemyKind::Stalker, 93.0, 15.0, 84.0, 102.0));
                 enemies.push(Enemy::spawn(EnemyKind::Lancer, 107.0, 15.0, 96.0, 113.0));
 
-                shards.push(SoulShard { pos: vec2(26.0 * TILE, 18.8 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(49.0 * TILE, 10.4 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(76.0 * TILE, 11.4 * TILE), collected: false });
-                shards.push(SoulShard { pos: vec2(96.0 * TILE, 11.5 * TILE), collected: false });
+                shards.push(SoulShard { pos: vec2(26.0 * TILE, 18.8 * TILE), collected: false, phase: 14.70 });
+                shards.push(SoulShard { pos: vec2(49.0 * TILE, 10.4 * TILE), collected: false, phase: 15.40 });
+                shards.push(SoulShard { pos: vec2(76.0 * TILE, 11.4 * TILE), collected: false, phase: 16.10 });
+                shards.push(SoulShard { pos: vec2(96.0 * TILE, 11.5 * TILE), collected: false, phase: 16.80 });
 
-                checkpoints.push(Checkpoint { pos: vec2(35.5 * TILE, 16.0 * TILE), activated: false });
-                checkpoints.push(Checkpoint { pos: vec2(83.5 * TILE, 15.0 * TILE), activated: false });
+                checkpoints.push(Checkpoint { pos: vec2(35.5 * TILE, 16.0 * TILE), spawn_pos: vec2(35.5 * TILE, 16.0 * TILE - 24.0), lit: false });
+                checkpoints.push(Checkpoint { pos: vec2(83.5 * TILE, 15.0 * TILE), spawn_pos: vec2(83.5 * TILE, 15.0 * TILE - 24.0), lit: false });
 
                 for &bx in &[6.0, 36.0, 62.0, 84.0, 113.0] {
                     let by = if bx >= 82.0 { 15.0 } else { 16.0 };
                     braziers.push(vec2(bx * TILE, by * TILE));
                 }
 
-                let bell = Some(IronBell { rect: Rect::new(48.0 * TILE, 6.8 * TILE, 26.0, 30.0), rung: false, ring_timer: 0.0 });
+                let bell = Some(IronBell { rect: Rect::new(48.0 * TILE, 6.8 * TILE, 26.0, 30.0), anchor_y: 2.0 * TILE, rung: false, sway_timer: 0.0 });
                 let gate = Some(Rect::new((w - 6) as f32 * TILE, 11.5 * TILE, 26.0, 56.0));
                 (m, bell, gate, vec2(4.5 * TILE, 16.0 * TILE - 24.0))
             }
@@ -1514,8 +1514,8 @@ impl Level {
         ];
 
         let shards = vec![
-            SoulShard { pos: vec2(8.0 * TILE, 11.4 * TILE), collected: false },
-            SoulShard { pos: vec2(38.0 * TILE, 11.4 * TILE), collected: false },
+            SoulShard { pos: vec2(8.0 * TILE, 11.4 * TILE), collected: false, phase: 17.50 },
+            SoulShard { pos: vec2(38.0 * TILE, 11.4 * TILE), collected: false, phase: 18.20 },
         ];
 
         let boss = Boss::new(17.0, 4.0, (w - 5) as f32);
@@ -2381,8 +2381,8 @@ fn draw_character_portrait(
             let cy = p.y + ph * 0.52;
             draw_circle(cx, cy, pw * 0.44, Color::new(0.45, 0.25, 0.85, 0.22));
             if let Some(sheet) = hero_sheet {
-                let sw = sheet.width() / ATLAS_COLS as f32;
-                let sh = sheet.height() / ATLAS_ROWS as f32;
+                let sw = HERO_CELL_W;
+                let sh = HERO_CELL_H;
                 let dw = 152.0 * ui.s;
                 let dh = dw * (sh / sw);
                 draw_texture_ex(
@@ -3697,7 +3697,7 @@ fn draw_boss(boss: &Boss, cam: Vec2, time: f32, assets: &GameAssets) {
         let aspect = tex.width() / tex.height().max(1.0);
         let (sx, sy, rot) = match boss.action {
             BossAction::SweepWindup => (0.93, 1.06, -f * 0.12),
-            BossAction::SweepSwing => (1.14, 0.94, f * 0.15),
+            BossAction::SweepActive => (1.14, 0.94, f * 0.15),
             BossAction::LeapRise => (0.90, 1.12, f * 0.08),
             BossAction::LeapSlam => (1.16, 0.88, f * 0.10),
             BossAction::BellToll => (1.04, 1.05, 0.0),
@@ -3723,7 +3723,7 @@ fn draw_boss(boss: &Boss, cam: Vec2, time: f32, assets: &GameAssets) {
     }
 
     // Sweeping giant halberd cleave arc VFX!
-    if boss.action == BossAction::SweepSwing {
+    if boss.action == BossAction::SweepActive {
         draw_slash_ribbon(
             vec2(cx + f * 26.0, foot_y - 44.0),
             56.0,
