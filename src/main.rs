@@ -26,7 +26,6 @@ const TILE_THORNS: u8 = 2;
 const TILE_PILLAR: u8 = 3;
 
 // Hero sprite atlas (assets/hero_sheet.png): 8 columns x 6 rows of equal cells.
-// The anchor is the point of a cell that sits on the hero's feet.
 const HERO_CELL_W: f32 = 188.0;
 const HERO_CELL_H: f32 = 130.0;
 const HERO_ANCHOR_X: f32 = 94.0;
@@ -46,8 +45,8 @@ const BTN_CTRL: f32 = 262.0;
 const BTN_RESUME: f32 = 168.0;
 const BTN_MAIN_MENU: f32 = 214.0;
 const BTN_BACK: f32 = 292.0;
-const BTN_REPLAY: f32 = 226.0;
-const BTN_COMPLETE_MENU: f32 = 270.0;
+const BTN_REPLAY: f32 = 232.0;
+const BTN_COMPLETE_MENU: f32 = 276.0;
 
 #[derive(Clone, Copy, PartialEq)]
 enum GameState {
@@ -63,6 +62,7 @@ enum EnemyKind {
     Sentinel,
     Stalker,
     Warden,
+    Wisp,
 }
 
 struct Map {
@@ -80,6 +80,17 @@ impl Map {
         }
     }
 
+    /// Fills tiles in [x0..x1) x [y0..y1).
+    fn fill(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, v: u8) {
+        let ex = x1.min(self.w);
+        let ey = y1.min(self.h);
+        for y in y0..ey {
+            for x in x0..ex {
+                self.tiles[y * self.w + x] = v;
+            }
+        }
+    }
+
     /// Places background pillars only in empty air so they never overwrite floors or ledges.
     fn fill_pillars(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
         let ex = x1.min(self.w);
@@ -89,17 +100,6 @@ impl Map {
                 if self.tiles[y * self.w + x] == TILE_EMPTY {
                     self.tiles[y * self.w + x] = TILE_PILLAR;
                 }
-            }
-        }
-    }
-
-    /// Fills tiles in [x0..x1) x [y0..y1).
-    fn fill(&mut self, x0: usize, y0: usize, x1: usize, y1: usize, v: u8) {
-        let ex = x1.min(self.w);
-        let ey = y1.min(self.h);
-        for y in y0..ey {
-            for x in x0..ex {
-                self.tiles[y * self.w + x] = v;
             }
         }
     }
@@ -135,26 +135,140 @@ struct SoulShard {
     phase: f32,
 }
 
+struct LoreTablet {
+    pos: Vec2,
+    title: &'static str,
+    line1: &'static str,
+    line2: &'static str,
+    read: bool,
+}
+
+struct CrumblePlatform {
+    rect: Rect,
+    shake_timer: f32,
+    respawn_timer: f32,
+    triggered: bool,
+    broken: bool,
+}
+
+impl CrumblePlatform {
+    fn new(tx: f32, ty: f32, tw: f32) -> Self {
+        Self {
+            rect: Rect::new(tx * TILE, ty * TILE, tw * TILE, TILE),
+            shake_timer: 0.0,
+            respawn_timer: 0.0,
+            triggered: false,
+            broken: false,
+        }
+    }
+
+    fn is_solid(&self) -> bool {
+        !self.broken
+    }
+}
+
+struct BreakableWall {
+    rect: Rect,
+    health: i32,
+    hit_flash: f32,
+    broken: bool,
+}
+
+impl BreakableWall {
+    fn new(tx: f32, ty: f32, tw: f32, th: f32) -> Self {
+        Self {
+            rect: Rect::new(tx * TILE, ty * TILE, tw * TILE, th * TILE),
+            health: 2,
+            hit_flash: 0.0,
+            broken: false,
+        }
+    }
+}
+
+struct IronBell {
+    rect: Rect,
+    anchor_y: f32,
+    rung: bool,
+    sway_timer: f32,
+}
+
+struct SoulWave {
+    pos: Vec2,
+    vel_x: f32,
+    life: f32,
+}
+
+struct EnemyOrb {
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+}
+
+struct Particle {
+    pos: Vec2,
+    vel: Vec2,
+    life: f32,
+    max_life: f32,
+    size: f32,
+    color: Color,
+}
+
+fn spawn_burst(
+    particles: &mut Vec<Particle>,
+    origin: Vec2,
+    count: usize,
+    speed: f32,
+    color: Color,
+    seed_offset: f32,
+) {
+    for i in 0..count {
+        if particles.len() >= 72 {
+            particles.remove(0);
+        }
+        let a = (i as f32 / count.max(1) as f32) * std::f32::consts::TAU + seed_offset;
+        let sp = speed * (0.45 + ((i * 37) % 10) as f32 * 0.07);
+        let max_life = 0.22 + ((i * 19) % 7) as f32 * 0.04;
+        particles.push(Particle {
+            pos: origin,
+            vel: vec2(a.cos() * sp, a.sin() * sp - 25.0),
+            life: max_life,
+            max_life,
+            size: 1.4 + (i % 3) as f32 * 0.7,
+            color,
+        });
+    }
+}
+
 struct Level {
     map: Map,
     enemies: Vec<Enemy>,
     shards: Vec<SoulShard>,
     checkpoints: Vec<Checkpoint>,
+    tablets: Vec<LoreTablet>,
+    crumbles: Vec<CrumblePlatform>,
+    walls: Vec<BreakableWall>,
+    bell: IronBell,
     braziers: Vec<Vec2>,
+    waves: Vec<SoulWave>,
+    orbs: Vec<EnemyOrb>,
+    particles: Vec<Particle>,
     exit_gate: Rect,
+    gate_unlocked: bool,
     spawn_pos: Vec2,
     banner_title: &'static str,
     banner_sub: &'static str,
     banner_timer: f32,
+    active_lore: Option<usize>,
     enemies_slain: usize,
     shards_collected: usize,
     clear_time: f32,
+    hit_stop: f32,
+    shake: f32,
 }
 
 impl Level {
     /// World 1, Level 1: "The Ashen Descent" (220 x 36 tiles).
-    /// Five handcrafted gothic cavern zones with checkpoints, shards, hazards,
-    /// multiple enemy archetypes, and a sealed waygate at the end.
+    /// First of seven chapters leading to Vesper, the Hollow Bell-Keeper.
     fn world_1_1() -> Self {
         let (w, h) = (220, 36);
         let mut m = Map::new(w, h);
@@ -165,7 +279,7 @@ impl Level {
         m.fill(w - 2, 0, w, h, TILE_SOLID);
         m.fill(0, h - 2, w, h, TILE_SOLID);
 
-        // Natural uneven cavern ceiling ribs so the roof feels carved, not flat.
+        // Natural uneven cavern ceiling ribs.
         m.fill(10, 3, 24, 5, TILE_SOLID);
         m.fill(36, 3, 46, 6, TILE_SOLID);
         m.fill(66, 3, 76, 5, TILE_SOLID);
@@ -176,33 +290,28 @@ impl Level {
 
         // ===================================================================
         // ZONE 1: THE SUNKEN THRESHOLD (x: 2..44)
-        // Safe arrival chamber, warm-up ledges, first shard, first Sentinel.
+        // Arrival shrine, Tablet #1, warm-up ledges, Shard #1, first Sentinel.
         // ===================================================================
         m.fill(2, 28, 44, h, TILE_SOLID);
-        // Warm-up ledges leading up to Shard #1.
         m.fill(13, 24, 18, 25, TILE_SOLID);
         m.fill(20, 20, 25, 21, TILE_SOLID);
-        // Step up to the Thorn Chasm overlook.
         m.fill(40, 25, 44, 28, TILE_SOLID);
 
-        // Background stone columns framing the threshold.
         m.fill_pillars(4, 5, 6, 28);
         m.fill_pillars(26, 5, 28, 28);
         m.fill_pillars(39, 6, 41, 25);
 
         // ===================================================================
         // ZONE 2: THE THORN CHASM (x: 44..84)
-        // Sunken obsidian-thorn gorge crossed via staggered stone slabs.
+        // Obsidian thorns, crumbling slab, Bell-Wisp overhead, Stalker, Shard #2.
         // ===================================================================
         m.fill(44, 32, 84, h, TILE_SOLID);
         m.fill(44, 31, 84, 32, TILE_THORNS);
 
-        // Staggered chasm platforms (all gaps <= 5 tiles for fair jumping).
         m.fill(48, 25, 53, 26, TILE_SOLID);
         m.fill(57, 23, 64, 24, TILE_SOLID);
-        // High optional alcove above Slab 2 holding Shard #2.
         m.fill(56, 18, 62, 19, TILE_SOLID);
-        m.fill(68, 25, 74, 26, TILE_SOLID);
+        // x: 68..73 at y: 25 is a CrumblePlatform (added below).
         m.fill(78, 23, 83, 24, TILE_SOLID);
 
         m.fill_pillars(59, 5, 61, 31);
@@ -210,17 +319,18 @@ impl Level {
 
         // ===================================================================
         // ZONE 3: THE HOLLOW BELLWAY (x: 84..142)
-        // Mid-level Waystone checkpoint, then split upper/lower ruin paths.
+        // Waystone checkpoint, Tablet #2, upper/lower split, hidden secret room!
         // ===================================================================
-        // Checkpoint terrace.
         m.fill(84, 24, 98, h, TILE_SOLID);
+        // Secret chamber hollowed beneath the checkpoint terrace (behind BreakableWall at x=97).
+        m.fill(92, 25, 98, 28, TILE_EMPTY);
+
         // Lower combat hall.
         m.fill(98, 28, 134, h, TILE_SOLID);
-        // Step back up from lower hall to overlook.
         m.fill(131, 26, 134, 28, TILE_SOLID);
         m.fill(134, 24, 142, h, TILE_SOLID);
 
-        // Upper rafters route (reachable from x=97, y=24).
+        // Upper rafters route.
         m.fill(101, 20, 109, 21, TILE_SOLID);
         m.fill(113, 18, 122, 19, TILE_SOLID);
         m.fill(126, 21, 133, 22, TILE_SOLID);
@@ -232,21 +342,17 @@ impl Level {
 
         // ===================================================================
         // ZONE 4: THE OSSUARY DESCENT (x: 142..181)
-        // Stepped descent, thorn pits, heavy Warden encounter, high shard.
+        // Shielded Warden, hovering Bell-Wisp, crumbling pit bridge, Shard #4.
         // ===================================================================
         m.fill(142, 27, 152, h, TILE_SOLID);
-        // Thorn pit 1 with a narrow central stone pier.
         m.fill(152, 32, 158, h, TILE_SOLID);
         m.fill(152, 31, 158, 32, TILE_THORNS);
         m.fill(154, 27, 156, 32, TILE_SOLID);
 
-        // Ossuary arena floor.
         m.fill(158, 29, 176, h, TILE_SOLID);
-        // Stepping ledge and overhead stone shelf for Shard #4.
         m.fill(158, 25, 161, 26, TILE_SOLID);
         m.fill(162, 22, 171, 23, TILE_SOLID);
 
-        // Thorn pit 2 (5-tile jump to final zone).
         m.fill(176, 32, 181, h, TILE_SOLID);
         m.fill(176, 31, 181, 32, TILE_THORNS);
 
@@ -255,19 +361,16 @@ impl Level {
 
         // ===================================================================
         // ZONE 5: THE SEALED GATE (x: 181..218)
-        // Final approach, high secret shard, Warden guard, and Ancient Waygate.
+        // Ring the hanging Iron Bell on the upper ledge to unseal the Waygate!
         // ===================================================================
         m.fill(181, 28, 218, h, TILE_SOLID);
-        // Raised stone dais before the Waygate.
         m.fill(196, 26, 218, 28, TILE_SOLID);
-        // Ledges up to Shard #5.
         m.fill(184, 24, 187, 25, TILE_SOLID);
         m.fill(188, 20, 194, 21, TILE_SOLID);
 
         m.fill_pillars(198, 5, 200, 26);
         m.fill_pillars(210, 5, 212, 26);
 
-        // Spawn point on Zone 1 floor (x = 5 tiles, floor at y = 28).
         let start_spawn = vec2(5.0 * TILE, 28.0 * TILE - 24.0);
 
         let checkpoints = vec![
@@ -283,32 +386,65 @@ impl Level {
             },
         ];
 
+        let tablets = vec![
+            LoreTablet {
+                pos: vec2(11.0 * TILE, 28.0 * TILE),
+                title: "INSCRIPTION I",
+                line1: "THE BELLS FELL SILENT WHEN THE HUSH CREPT UP FROM BELOW.",
+                line2: "WALK LIGHTLY, VESSEL. THE STONE REMEMBERS EVERY STEP.",
+                read: false,
+            },
+            LoreTablet {
+                pos: vec2(94.0 * TILE, 24.0 * TILE),
+                title: "INSCRIPTION II",
+                line1: "SEVEN GATES WERE SEALED TO BIND THE BELL-KEEPER IN THE DEEP.",
+                line2: "DASH THROUGH A WARDEN'S GUARD, OR CLEAVE IT WITH FULL SOUL.",
+                read: false,
+            },
+            LoreTablet {
+                pos: vec2(94.0 * TILE, 28.0 * TILE),
+                title: "HIDDEN VERSE",
+                line1: "ONLY ONE BORN OF ASH MAY STRIKE THE SEVEN IRON BELLS.",
+                line2: "AT THE BOTTOM OF THE DESCENT, VESPER STILL LISTENS.",
+                read: false,
+            },
+        ];
+
+        let crumbles = vec![
+            CrumblePlatform::new(68.0, 25.0, 5.0),
+            CrumblePlatform::new(177.0, 29.0, 3.0),
+        ];
+
+        let walls = vec![BreakableWall::new(97.0, 25.0, 1.0, 3.0)];
+
         let shards = vec![
             SoulShard { pos: vec2(22.5 * TILE, 18.2 * TILE), collected: false, phase: 0.0 },
-            SoulShard { pos: vec2(59.0 * TILE, 16.2 * TILE), collected: false, phase: 1.3 },
-            SoulShard { pos: vec2(128.0 * TILE, 26.2 * TILE), collected: false, phase: 2.5 },
-            SoulShard { pos: vec2(166.5 * TILE, 20.2 * TILE), collected: false, phase: 3.7 },
-            SoulShard { pos: vec2(191.0 * TILE, 18.2 * TILE), collected: false, phase: 4.9 },
+            SoulShard { pos: vec2(59.0 * TILE, 16.2 * TILE), collected: false, phase: 1.1 },
+            SoulShard { pos: vec2(95.5 * TILE, 26.5 * TILE), collected: false, phase: 2.0 },
+            SoulShard { pos: vec2(128.0 * TILE, 26.2 * TILE), collected: false, phase: 2.9 },
+            SoulShard { pos: vec2(166.5 * TILE, 20.2 * TILE), collected: false, phase: 3.8 },
+            SoulShard { pos: vec2(193.0 * TILE, 18.2 * TILE), collected: false, phase: 4.9 },
         ];
 
         let enemies = vec![
             // Zone 1: Threshold guard.
             Enemy::spawn(EnemyKind::Sentinel, 33.0, 28.0, 27.0, 38.0),
-            // Zone 2: Chasm Stalker on central slab.
+            // Zone 2: Chasm Stalker + hovering Bell-Wisp.
             Enemy::spawn(EnemyKind::Stalker, 60.0, 23.0, 57.5, 62.5),
+            Enemy::spawn_wisp(69.5, 17.5),
             // Zone 3: Lower hall guards + Upper rafter Stalker.
             Enemy::spawn(EnemyKind::Sentinel, 108.0, 28.0, 101.0, 114.0),
             Enemy::spawn(EnemyKind::Stalker, 124.0, 28.0, 118.0, 129.0),
             Enemy::spawn(EnemyKind::Stalker, 117.0, 18.0, 113.5, 120.5),
-            // Zone 4: Descent Sentinel + Ossuary Warden.
+            // Zone 4: Descent Sentinel + Ossuary Shielded Warden + hovering Bell-Wisp.
             Enemy::spawn(EnemyKind::Sentinel, 147.0, 27.0, 143.0, 150.5),
             Enemy::spawn(EnemyKind::Warden, 167.0, 29.0, 160.0, 174.0),
+            Enemy::spawn_wisp(169.0, 17.5),
             // Zone 5: Gate approach Stalker + Gatekeeper Warden.
             Enemy::spawn(EnemyKind::Stalker, 188.0, 28.0, 182.5, 194.5),
             Enemy::spawn(EnemyKind::Warden, 203.0, 26.0, 197.5, 208.0),
         ];
 
-        // Decorative flickering violet braziers marking key landmarks.
         let braziers = vec![
             vec2(8.0 * TILE, 28.0 * TILE),
             vec2(41.5 * TILE, 25.0 * TILE),
@@ -319,7 +455,13 @@ impl Level {
             vec2(215.0 * TILE, 26.0 * TILE),
         ];
 
-        // Ancient Waygate at the right end of Zone 5 (floor at y = 26).
+        let bell = IronBell {
+            rect: Rect::new(190.0 * TILE, 17.5 * TILE, 2.0 * TILE, 2.0 * TILE),
+            anchor_y: 5.0 * TILE,
+            rung: false,
+            sway_timer: 0.0,
+        };
+
         let exit_gate = Rect::new(211.0 * TILE, 26.0 * TILE - 48.0, 32.0, 48.0);
 
         Self {
@@ -327,15 +469,26 @@ impl Level {
             enemies,
             shards,
             checkpoints,
+            tablets,
+            crumbles,
+            walls,
+            bell,
             braziers,
+            waves: Vec::new(),
+            orbs: Vec::new(),
+            particles: Vec::new(),
             exit_gate,
+            gate_unlocked: false,
             spawn_pos: start_spawn,
             banner_title: "WORLD 1 - 1",
             banner_sub: "THE ASHEN DESCENT",
             banner_timer: 3.4,
+            active_lore: None,
             enemies_slain: 0,
             shards_collected: 0,
             clear_time: 0.0,
+            hit_stop: 0.0,
+            shake: 0.0,
         }
     }
 }
@@ -349,9 +502,11 @@ struct Player {
     buffer: f32,
     facing: f32,
     health: i32,
+    soul: f32,
     invuln: f32,
     attack_active: f32,
     attack_cooldown: f32,
+    pogo_used: bool,
     // Animation bookkeeping (does not affect physics).
     anim_time: f32,
     run_phase: f32,
@@ -372,9 +527,11 @@ impl Player {
             buffer: 0.0,
             facing: 1.0,
             health: 5,
+            soul: 0.0,
             invuln: 0.6,
             attack_active: 0.0,
             attack_cooldown: 0.0,
+            pogo_used: false,
             anim_time: 0.0,
             run_phase: 0.0,
             land_timer: 0.0,
@@ -384,7 +541,7 @@ impl Player {
         }
     }
 
-    fn collides(&self, map: &Map) -> bool {
+    fn collides(&self, map: &Map, crumbles: &[CrumblePlatform], walls: &[BreakableWall]) -> bool {
         let x0 = (self.pos.x / TILE).floor() as i32;
         let x1 = ((self.pos.x + self.size.x - 0.001) / TILE).floor() as i32;
         let y0 = (self.pos.y / TILE).floor() as i32;
@@ -397,11 +554,22 @@ impl Player {
                 }
             }
         }
+
+        let p_rect = Rect::new(self.pos.x, self.pos.y, self.size.x, self.size.y);
+        for c in crumbles {
+            if c.is_solid() && overlaps(p_rect, c.rect) {
+                return true;
+            }
+        }
+        for w in walls {
+            if !w.broken && overlaps(p_rect, w.rect) {
+                return true;
+            }
+        }
         false
     }
 
     fn touches_hazard(&self, map: &Map) -> bool {
-        // Slightly inset hitbox so grazing the corner of a spike feels fair.
         let x0 = ((self.pos.x + 2.0) / TILE).floor() as i32;
         let x1 = ((self.pos.x + self.size.x - 2.0) / TILE).floor() as i32;
         let y0 = ((self.pos.y + 5.0) / TILE).floor() as i32;
@@ -417,7 +585,14 @@ impl Player {
         false
     }
 
-    fn move_axis(&mut self, map: &Map, amount: f32, horizontal: bool) {
+    fn move_axis(
+        &mut self,
+        map: &Map,
+        crumbles: &[CrumblePlatform],
+        walls: &[BreakableWall],
+        amount: f32,
+        horizontal: bool,
+    ) {
         if amount.abs() < 0.0001 {
             return;
         }
@@ -432,7 +607,7 @@ impl Player {
                 self.pos.y += part;
             }
 
-            if self.collides(map) {
+            if self.collides(map, crumbles, walls) {
                 if horizontal {
                     self.pos.x -= part;
                     self.vel.x = 0.0;
@@ -451,14 +626,17 @@ impl Player {
     fn update(
         &mut self,
         map: &Map,
+        crumbles: &[CrumblePlatform],
+        walls: &[BreakableWall],
         spawn_pos: Vec2,
         dir: f32,
         jump_pressed: bool,
         jump_held: bool,
         attack_pressed: bool,
-    ) {
+    ) -> bool {
         let was_airborne = !self.on_ground;
         let vy_in = self.vel.y;
+        let mut fired_wave = false;
 
         self.invuln = (self.invuln - DT).max(0.0);
         self.dash_timer = (self.dash_timer - DT).max(0.0);
@@ -470,6 +648,11 @@ impl Player {
         if attack_pressed && self.attack_cooldown <= 0.0 {
             self.attack_active = 0.18;
             self.attack_cooldown = 0.32;
+            self.pogo_used = false;
+            if self.soul >= 100.0 {
+                self.soul = 0.0;
+                fired_wave = true;
+            }
         }
 
         if self.on_ground {
@@ -512,12 +695,12 @@ impl Player {
         }
 
         self.on_ground = false;
-        self.move_axis(map, self.vel.y * DT, false);
-        self.move_axis(map, self.vel.x * DT, true);
+        self.move_axis(map, crumbles, walls, self.vel.y * DT, false);
+        self.move_axis(map, crumbles, walls, self.vel.x * DT, true);
 
         // Ground probe.
         self.pos.y += 1.0;
-        if self.collides(map) {
+        if self.collides(map, crumbles, walls) {
             self.on_ground = true;
         }
         self.pos.y -= 1.0;
@@ -535,12 +718,15 @@ impl Player {
         if self.pos.y > map.h as f32 * TILE + 100.0 {
             *self = Player::at(spawn_pos);
         }
+
+        fired_wave
     }
 }
 
 struct Enemy {
     kind: EnemyKind,
     pos: Vec2,
+    home: Vec2,
     size: Vec2,
     min_x: f32,
     max_x: f32,
@@ -549,22 +735,27 @@ struct Enemy {
     facing: f32,
     patrol_dir: f32,
     hurt_timer: f32,
+    guard_flash: f32,
     attack_timer: f32,
     attack_windup: f32,
+    lunge_timer: f32,
+    hover_phase: f32,
     alive: bool,
 }
 
 impl Enemy {
-    /// Spawns an enemy standing on `floor_tile_y` with patrol bounds in tiles.
     fn spawn(kind: EnemyKind, tile_x: f32, floor_tile_y: f32, min_tile_x: f32, max_tile_x: f32) -> Self {
         let (size, max_health) = match kind {
             EnemyKind::Sentinel => (vec2(18.0, 24.0), 3),
             EnemyKind::Stalker => (vec2(16.0, 20.0), 2),
             EnemyKind::Warden => (vec2(22.0, 30.0), 5),
+            EnemyKind::Wisp => (vec2(16.0, 18.0), 2),
         };
+        let pos = vec2(tile_x * TILE, floor_tile_y * TILE - size.y);
         Self {
             kind,
-            pos: vec2(tile_x * TILE, floor_tile_y * TILE - size.y),
+            pos,
+            home: pos,
             size,
             min_x: min_tile_x * TILE,
             max_x: max_tile_x * TILE - size.x,
@@ -573,8 +764,35 @@ impl Enemy {
             facing: -1.0,
             patrol_dir: 1.0,
             hurt_timer: 0.0,
+            guard_flash: 0.0,
             attack_timer: 0.0,
             attack_windup: 0.0,
+            lunge_timer: 0.0,
+            hover_phase: tile_x * 0.37,
+            alive: true,
+        }
+    }
+
+    fn spawn_wisp(tile_x: f32, tile_y: f32) -> Self {
+        let size = vec2(16.0, 18.0);
+        let pos = vec2(tile_x * TILE, tile_y * TILE);
+        Self {
+            kind: EnemyKind::Wisp,
+            pos,
+            home: pos,
+            size,
+            min_x: (tile_x - 3.0) * TILE,
+            max_x: (tile_x + 3.0) * TILE,
+            health: 2,
+            max_health: 2,
+            facing: -1.0,
+            patrol_dir: 1.0,
+            hurt_timer: 0.0,
+            guard_flash: 0.0,
+            attack_timer: 1.4,
+            attack_windup: 0.0,
+            lunge_timer: 0.0,
+            hover_phase: tile_x * 0.41,
             alive: true,
         }
     }
@@ -584,29 +802,82 @@ impl Enemy {
             EnemyKind::Sentinel => 30.0,
             EnemyKind::Stalker => 22.0,
             EnemyKind::Warden => 38.0,
+            EnemyKind::Wisp => 0.0,
         }
     }
 
-    fn update(&mut self, player: &Player) {
+    /// Wardens guard frontal melee swings unless winding up, thrusting, or stunned.
+    fn is_guarding(&self) -> bool {
+        self.kind == EnemyKind::Warden
+            && self.attack_windup <= 0.0
+            && !self.is_thrusting()
+            && self.hurt_timer <= 0.0
+    }
+
+    fn update(&mut self, player: &Player, orbs: &mut Vec<EnemyOrb>) {
         if !self.alive {
             return;
         }
 
         self.hurt_timer = (self.hurt_timer - DT).max(0.0);
+        self.guard_flash = (self.guard_flash - DT).max(0.0);
         self.attack_timer = (self.attack_timer - DT).max(0.0);
         self.attack_windup = (self.attack_windup - DT).max(0.0);
+        self.lunge_timer = (self.lunge_timer - DT).max(0.0);
+
+        let dx = (player.pos.x + player.size.x * 0.5) - (self.pos.x + self.size.x * 0.5);
+        let dy = (player.pos.y + player.size.y * 0.5) - (self.pos.y + self.size.y * 0.5);
+
+        if self.kind == EnemyKind::Wisp {
+            self.hover_phase += DT * 2.2;
+            self.pos.x = self.home.x + (self.hover_phase * 0.65).sin() * 26.0;
+            self.pos.y = self.home.y + self.hover_phase.sin() * 9.0;
+            self.facing = if dx >= 0.0 { 1.0 } else { -1.0 };
+
+            let dist = (dx * dx + dy * dy).sqrt();
+            if dist < 240.0 {
+                if self.attack_windup > 0.0 && self.attack_windup - DT <= 0.0 {
+                    // Release aimed violet orb.
+                    let dir = vec2(dx, dy).normalize_or_zero();
+                    orbs.push(EnemyOrb {
+                        pos: self.pos + self.size * 0.5,
+                        vel: dir * 115.0,
+                        life: 2.6,
+                    });
+                }
+                if self.attack_timer <= 0.0 && self.attack_windup <= 0.0 {
+                    self.attack_windup = 0.48;
+                    self.attack_timer = 2.55;
+                }
+            }
+            return;
+        }
 
         let (aggro_x, chase_speed, patrol_speed, attack_dist, windup, cooldown) = match self.kind {
             EnemyKind::Sentinel => (150.0, 52.0, 32.0, 34.0, 0.30, 1.05),
-            EnemyKind::Stalker => (165.0, 78.0, 44.0, 26.0, 0.22, 0.95),
-            EnemyKind::Warden => (170.0, 42.0, 24.0, 42.0, 0.36, 1.18),
+            EnemyKind::Stalker => (175.0, 80.0, 44.0, 68.0, 0.24, 1.02),
+            EnemyKind::Warden => (175.0, 42.0, 24.0, 42.0, 0.36, 1.22),
+            EnemyKind::Wisp => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
         };
 
-        let dx = (player.pos.x + player.size.x * 0.5) - (self.pos.x + self.size.x * 0.5);
-        let dy = ((player.pos.y + player.size.y) - (self.pos.y + self.size.y)).abs();
+        // Stalker burst lunge right after its crouch windup finishes.
+        if self.kind == EnemyKind::Stalker && self.lunge_timer > 0.0 {
+            self.pos.x += self.facing * 185.0 * DT;
+            self.pos.x = self.pos.x.clamp(self.min_x, self.max_x.max(self.min_x));
+            return;
+        }
 
-        if dx.abs() < aggro_x && dy < 58.0 {
-            self.facing = if dx >= 0.0 { 1.0 } else { -1.0 };
+        if dx.abs() < aggro_x && dy.abs() < 60.0 {
+            if self.attack_windup <= 0.0 {
+                self.facing = if dx >= 0.0 { 1.0 } else { -1.0 };
+            }
+
+            if self.kind == EnemyKind::Stalker
+                && self.attack_windup > 0.0
+                && self.attack_windup - DT <= 0.0
+            {
+                self.lunge_timer = 0.16;
+            }
 
             if dx.abs() > attack_dist && self.attack_windup <= 0.0 {
                 self.pos.x += self.facing * chase_speed * DT;
@@ -631,18 +902,21 @@ impl Enemy {
         self.pos.x = self.pos.x.clamp(self.min_x, self.max_x.max(self.min_x));
     }
 
-    fn damage(&mut self, direction: f32) {
+    fn damage(&mut self, amount: i32, direction: f32) {
         if !self.alive || self.hurt_timer > 0.0 {
             return;
         }
 
         let knock = match self.kind {
             EnemyKind::Warden => 7.0,
+            EnemyKind::Wisp => 0.0,
             _ => 13.0,
         };
-        self.health -= 1;
+        self.health -= amount;
         self.hurt_timer = 0.24;
-        self.pos.x = (self.pos.x + direction * knock).clamp(self.min_x, self.max_x.max(self.min_x));
+        if self.kind != EnemyKind::Wisp {
+            self.pos.x = (self.pos.x + direction * knock).clamp(self.min_x, self.max_x.max(self.min_x));
+        }
 
         if self.health <= 0 {
             self.alive = false;
@@ -651,18 +925,23 @@ impl Enemy {
 
     fn is_thrusting(&self) -> bool {
         match self.kind {
-            EnemyKind::Sentinel => self.attack_timer > 0.72 && self.attack_timer < 0.88 && self.attack_windup <= 0.0,
-            EnemyKind::Stalker => self.attack_timer > 0.68 && self.attack_timer < 0.82 && self.attack_windup <= 0.0,
-            EnemyKind::Warden => self.attack_timer > 0.74 && self.attack_timer < 0.92 && self.attack_windup <= 0.0,
+            EnemyKind::Sentinel => {
+                self.attack_timer > 0.72 && self.attack_timer < 0.88 && self.attack_windup <= 0.0
+            }
+            EnemyKind::Stalker => {
+                self.lunge_timer > 0.0
+                    || (self.attack_timer > 0.68 && self.attack_timer < 0.84 && self.attack_windup <= 0.0)
+            }
+            EnemyKind::Warden => {
+                self.attack_timer > 0.74 && self.attack_timer < 0.92 && self.attack_windup <= 0.0
+            }
+            EnemyKind::Wisp => false,
         }
     }
 }
 
 fn overlaps(a: Rect, b: Rect) -> bool {
-    a.x < b.x + b.w
-        && a.x + a.w > b.x
-        && a.y < b.y + b.h
-        && a.y + a.h > b.y
+    a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 }
 
 struct Pt {
@@ -693,15 +972,12 @@ fn pointers() -> Vec<Pt> {
 }
 
 // ===========================================================================
-// Screen-space UI. Everything here is drawn straight to the screen at native
-// resolution (not through the low-res render target), so text and lines stay
-// sharp. Layout is authored in the logical 640x360 space and scaled uniformly,
-// so circles stay circles on any phone shape.
+// Screen-space UI (drawn at native resolution).
 // ===========================================================================
 
 #[derive(Clone, Copy)]
 struct Ui {
-    s: f32, // screen pixels per logical unit
+    s: f32,
     ox: f32,
     oy: f32,
     sw: f32,
@@ -735,8 +1011,6 @@ impl Ui {
     }
 }
 
-/// How much of the world is visible, in logical units. It always has the same
-/// aspect ratio as the screen, so nothing is stretched on wide phones.
 struct View {
     w: f32,
     h: f32,
@@ -758,7 +1032,6 @@ fn hit(r: Rect, p: Vec2) -> bool {
     r.contains(p)
 }
 
-/// Position (in screen pixels) of a fresh tap or click, if there was one.
 fn pointer_pressed() -> Option<Vec2> {
     if is_mouse_button_pressed(MouseButton::Left) {
         let (x, y) = mouse_position();
@@ -777,7 +1050,6 @@ fn text_px(ui: &Ui, size: f32) -> u16 {
     (size * ui.s).round().clamp(6.0, 400.0) as u16
 }
 
-/// Text at a logical position. align: 0.0 = left, 0.5 = centre, 1.0 = right.
 fn ui_text(
     ui: &Ui,
     font: Option<&Font>,
@@ -804,7 +1076,6 @@ fn ui_text(
     );
 }
 
-/// Centred text with extra spacing between letters (titles, buttons).
 fn ui_text_tracked(
     ui: &Ui,
     font: Option<&Font>,
@@ -851,7 +1122,6 @@ fn ui_text_tracked(
     }
 }
 
-/// Text centred on a point given in screen pixels (touch button labels).
 fn draw_label(font: Option<&Font>, text: &str, c: Vec2, px: u16, color: Color) {
     let d = measure_text(text, font, px, 1.0);
     draw_text_ex(
@@ -873,7 +1143,6 @@ fn draw_frame(ui: &Ui) {
     let c = Color::new(0.75, 0.72, 0.82, 0.20);
     draw_rectangle_lines(m, m, ui.sw - 2.0 * m, ui.sh - 2.0 * m, lw, c);
 
-    // Corner brackets.
     let b = Color::new(0.80, 0.77, 0.88, 0.60);
     let l = 22.0 * ui.s;
     let t = lw * 1.8;
@@ -890,7 +1159,6 @@ fn draw_frame(ui: &Ui) {
     draw_circle(ui.sw * 0.5, m, 2.4 * ui.s, PURPLE);
 }
 
-/// Thin rule with a violet diamond in the middle.
 fn draw_divider(ui: &Ui, cx: f32, y: f32, half: f32) {
     let lw = ui.line();
     let c = Color::new(0.78, 0.74, 0.86, 0.45);
@@ -904,8 +1172,6 @@ fn draw_divider(ui: &Ui, cx: f32, y: f32, half: f32) {
     draw_poly(m.x, m.y, 4, 4.2 * ui.s, 0.0, PURPLE);
 }
 
-/// Drifting violet motes. (w, h) is the area in the current coordinate space,
-/// k is how many of those units make one logical unit.
 fn draw_motes(time: f32, w: f32, h: f32, k: f32) {
     let lw = w / k;
     for i in 0..18 {
@@ -923,7 +1189,6 @@ fn draw_motes(time: f32, w: f32, h: f32, k: f32) {
     }
 }
 
-/// Dimmed cave painting + vignette behind the menus.
 fn draw_backdrop(ui: &Ui, bg: &Texture2D, time: f32, dim: f32) {
     clear_background(DARK);
 
@@ -942,7 +1207,6 @@ fn draw_backdrop(ui: &Ui, bg: &Texture2D, time: f32, dim: f32) {
     );
     draw_rectangle(0.0, 0.0, ui.sw, ui.sh, Color::new(0.02, 0.012, 0.04, dim));
 
-    // Soft vignette: darker towards the edges (filled bands, so no stripes).
     let steps = 16;
     let step = ui.sh * 0.022;
     for i in 0..steps {
@@ -1009,7 +1273,6 @@ fn draw_menu(ui: &Ui, font: Option<&Font>, bg: &Texture2D, time: f32) {
     draw_backdrop(ui, bg, time, 0.70);
     draw_frame(ui);
 
-    // Title with a soft violet glow.
     let glow = Color::new(0.62, 0.28, 0.95, 0.16);
     for (dx, dy) in [(-1.8f32, 0.0f32), (1.8, 0.0), (0.0, -1.8), (0.0, 1.8)] {
         ui_text_tracked(ui, font, "HOLLOW", 320.0 + dx, 98.0 + dy, 56.0, 12.0, glow);
@@ -1053,11 +1316,11 @@ fn draw_menu(ui: &Ui, font: Option<&Font>, bg: &Texture2D, time: f32) {
     ui_text_tracked(
         ui,
         font,
-        "A DARKNESS WAITS BELOW",
+        "SEVEN GATES SEAL THE BELL-KEEPER",
         320.0,
         336.0,
         8.5,
-        3.0,
+        2.8,
         Color::new(0.62, 0.59, 0.70, 0.85),
     );
 }
@@ -1066,21 +1329,22 @@ fn draw_controls(ui: &Ui, font: Option<&Font>, bg: &Texture2D, time: f32) {
     draw_backdrop(ui, bg, time, 0.84);
     draw_frame(ui);
 
-    ui_text_tracked(ui, font, "CONTROLS", 320.0, 72.0, 30.0, 8.0, WHITE);
-    draw_divider(ui, 320.0, 88.0, 84.0);
+    ui_text_tracked(ui, font, "CONTROLS", 320.0, 68.0, 28.0, 8.0, WHITE);
+    draw_divider(ui, 320.0, 84.0, 84.0);
 
     let rows = [
         ("MOVE", "A / D  OR  ARROW KEYS"),
         ("JUMP", "SPACE / Z / UP"),
         ("DASH", "DOUBLE-TAP LEFT / RIGHT"),
         ("FLIP", "DOUBLE-TAP JUMP"),
-        ("ATTACK", "X / K"),
+        ("ATTACK", "X / K  (FULL SOUL = WAVE)"),
+        ("POGO", "ATTACK MID-AIR ON FOES / THORNS"),
         ("PAUSE", "ESC / P  OR  TOP-RIGHT"),
     ];
     for (i, (k, v)) in rows.iter().enumerate() {
-        let y = 124.0 + i as f32 * 25.0;
-        ui_text(ui, font, k, 175.0, y, 11.5, PURPLE, 0.0);
-        ui_text(ui, font, v, 275.0, y, 12.0, ASH, 0.0);
+        let y = 114.0 + i as f32 * 23.0;
+        ui_text(ui, font, k, 155.0, y, 11.0, PURPLE, 0.0);
+        ui_text(ui, font, v, 250.0, y, 11.5, ASH, 0.0);
     }
 
     draw_menu_button(ui, font, "BACK", BTN_BACK, true, true);
@@ -1105,30 +1369,46 @@ fn draw_pause(ui: &Ui, font: Option<&Font>) {
 }
 
 fn draw_level_complete(ui: &Ui, font: Option<&Font>, level: &Level) {
-    draw_rectangle(0.0, 0.0, ui.sw, ui.sh, Color::new(0.015, 0.008, 0.035, 0.84));
+    draw_rectangle(0.0, 0.0, ui.sw, ui.sh, Color::new(0.015, 0.008, 0.035, 0.86));
     draw_frame(ui);
 
-    ui_text_tracked(ui, font, "WORLD 1-1 CLEARED", 320.0, 90.0, 28.0, 6.0, WHITE);
-    ui_text_tracked(ui, font, "THE ASHEN DESCENT", 320.0, 114.0, 10.5, 3.4, PURPLE);
-    draw_divider(ui, 320.0, 128.0, 96.0);
+    ui_text_tracked(ui, font, "WORLD 1-1 CLEARED", 320.0, 82.0, 26.0, 6.0, WHITE);
+    ui_text_tracked(ui, font, "THE ASHEN DESCENT", 320.0, 104.0, 10.0, 3.2, PURPLE);
+    draw_divider(ui, 320.0, 118.0, 96.0);
 
     let mins = (level.clear_time / 60.0).floor() as i32;
     let secs = (level.clear_time % 60.0).floor() as i32;
     let time_str = format!("{:02}:{:02}", mins, secs);
     let shards_str = format!("{} / {}", level.shards_collected, level.shards.len());
     let foes_str = format!("{} / {}", level.enemies_slain, level.enemies.len());
+    let lore_read = level.tablets.iter().filter(|t| t.read).count();
+    let lore_str = format!("{} / {}", lore_read, level.tablets.len());
 
-    ui_text(ui, font, "CLEAR TIME", 210.0, 158.0, 11.5, PURPLE, 0.0);
-    ui_text(ui, font, &time_str, 430.0, 158.0, 12.5, ASH, 1.0);
+    ui_text(ui, font, "CLEAR TIME", 210.0, 144.0, 11.0, PURPLE, 0.0);
+    ui_text(ui, font, &time_str, 430.0, 144.0, 12.0, ASH, 1.0);
 
-    ui_text(ui, font, "SOUL SHARDS", 210.0, 182.0, 11.5, PURPLE, 0.0);
-    ui_text(ui, font, &shards_str, 430.0, 182.0, 12.5, ASH, 1.0);
+    ui_text(ui, font, "SOUL SHARDS", 210.0, 165.0, 11.0, PURPLE, 0.0);
+    ui_text(ui, font, &shards_str, 430.0, 165.0, 12.0, ASH, 1.0);
 
-    ui_text(ui, font, "FOES VANQUISHED", 210.0, 206.0, 11.5, PURPLE, 0.0);
-    ui_text(ui, font, &foes_str, 430.0, 206.0, 12.5, ASH, 1.0);
+    ui_text(ui, font, "FOES VANQUISHED", 210.0, 186.0, 11.0, PURPLE, 0.0);
+    ui_text(ui, font, &foes_str, 430.0, 186.0, 12.0, ASH, 1.0);
+
+    ui_text(ui, font, "LORE TABLETS", 210.0, 207.0, 11.0, PURPLE, 0.0);
+    ui_text(ui, font, &lore_str, 430.0, 207.0, 12.0, ASH, 1.0);
 
     draw_menu_button(ui, font, "PLAY AGAIN", BTN_REPLAY, true, true);
     draw_menu_button(ui, font, "MAIN MENU", BTN_COMPLETE_MENU, false, true);
+
+    ui_text_tracked(
+        ui,
+        font,
+        "THE FIRST SEAL BREAKS. BELOW WAITS THE WEEPING CISTERN...",
+        320.0,
+        332.0,
+        8.0,
+        2.0,
+        Color::new(0.72, 0.64, 0.84, 0.90),
+    );
 }
 
 fn pause_rect(ui: &Ui) -> Rect {
@@ -1137,8 +1417,15 @@ fn pause_rect(ui: &Ui) -> Rect {
     Rect::new(ui.sw - s - m, m, s, s)
 }
 
-/// Health masks, Soul Shard counter (top-left), level banner, and touch pause button.
-fn draw_hud(ui: &Ui, font: Option<&Font>, player: &Player, level: &Level, show_pause_button: bool) {
+/// Health masks, Soul Vessel meter, Shard counter, banners, and Lore whispers.
+fn draw_hud(
+    ui: &Ui,
+    font: Option<&Font>,
+    player: &Player,
+    level: &Level,
+    time: f32,
+    show_pause_button: bool,
+) {
     let k = ui.sh / H;
     for i in 0..5 {
         let c = if i < player.health {
@@ -1153,25 +1440,59 @@ fn draw_hud(ui: &Ui, font: Option<&Font>, player: &Player, level: &Level, show_p
         draw_circle(x, y, 2.2 * k, DARK);
     }
 
-    // Soul Shard counter below health masks.
+    // Soul Gauge bar right below health masks (glows white-violet when full = Soul Wave ready).
+    let bar_x = 16.0 * k;
+    let bar_y = 36.0 * k;
+    let bar_w = 74.0 * k;
+    let bar_h = 5.5 * k;
+    let ratio = (player.soul / 100.0).clamp(0.0, 1.0);
+    let full = player.soul >= 100.0;
+    draw_rectangle(bar_x, bar_y, bar_w, bar_h, Color::new(0.04, 0.03, 0.07, 0.78));
+    let fill_col = if full {
+        let pulse = 0.78 + 0.22 * (time * 8.0).sin();
+        Color::new(0.88 * pulse + 0.12, 0.65 * pulse + 0.25, 1.0, 1.0)
+    } else {
+        PURPLE
+    };
+    draw_rectangle(bar_x, bar_y, bar_w * ratio, bar_h, fill_col);
+    draw_rectangle_lines(
+        bar_x,
+        bar_y,
+        bar_w,
+        bar_h,
+        (1.0 * k).max(1.0),
+        Color::new(0.82, 0.76, 0.92, if full { 0.95 } else { 0.45 }),
+    );
+
+    // Soul Shard counter + Bell objective status.
     let sx = 22.0 * k;
-    let sy = 42.0 * k;
-    draw_poly(sx, sy, 4, 4.2 * k, 0.0, PURPLE);
-    let shard_text = format!("{} / {}", level.shards_collected, level.shards.len());
-    let px = (10.5 * k).round().clamp(8.0, 80.0) as u16;
+    let sy = 53.0 * k;
+    draw_poly(sx, sy, 4, 4.0 * k, 0.0, PURPLE);
+    let shard_text = if full {
+        format!("{} / {}  •  WAVE READY", level.shards_collected, level.shards.len())
+    } else if level.gate_unlocked {
+        format!("{} / {}  •  GATE OPEN", level.shards_collected, level.shards.len())
+    } else {
+        format!("{} / {}  •  RING BELL", level.shards_collected, level.shards.len())
+    };
+    let px = (9.5 * k).round().clamp(8.0, 80.0) as u16;
     draw_text_ex(
         &shard_text,
-        (sx + 9.0 * k).round(),
-        (sy + 3.5 * k).round(),
+        (sx + 8.5 * k).round(),
+        (sy + 3.2 * k).round(),
         TextParams {
             font,
             font_size: px,
-            color: Color::new(0.86, 0.82, 0.94, 0.92),
+            color: if full {
+                Color::new(0.96, 0.88, 1.0, 0.98)
+            } else {
+                Color::new(0.84, 0.80, 0.92, 0.90)
+            },
             ..Default::default()
         },
     );
 
-    // Subtle fading zone / checkpoint banner near the top-center.
+    // Fading zone / event banner near the top-center.
     if level.banner_timer > 0.0 {
         let alpha = if level.banner_timer < 0.7 {
             (level.banner_timer / 0.7).clamp(0.0, 1.0)
@@ -1198,6 +1519,27 @@ fn draw_hud(ui: &Ui, font: Option<&Font>, player: &Player, level: &Level, show_p
             3.0,
             Color::new(0.72, 0.42, 0.98, alpha),
         );
+    }
+
+    // Lore Tablet whisper panel (top-center below banner so it never blocks touch buttons).
+    if let Some(idx) = level.active_lore {
+        if let Some(tab) = level.tablets.get(idx) {
+            let box_a = ui.pt(115.0, 74.0);
+            let bw = 410.0 * ui.s;
+            let bh = 54.0 * ui.s;
+            draw_rectangle(box_a.x, box_a.y, bw, bh, Color::new(0.03, 0.02, 0.06, 0.82));
+            draw_rectangle_lines(
+                box_a.x,
+                box_a.y,
+                bw,
+                bh,
+                ui.line(),
+                Color::new(0.68, 0.36, 0.96, 0.65),
+            );
+            ui_text_tracked(ui, font, tab.title, 320.0, 89.0, 8.5, 2.8, PURPLE);
+            ui_text(ui, font, tab.line1, 320.0, 105.0, 8.8, WHITE, 0.5);
+            ui_text(ui, font, tab.line2, 320.0, 118.0, 8.5, ASH, 0.5);
+        }
     }
 
     if show_pause_button {
@@ -1281,7 +1623,6 @@ fn tile_noise(x: i32, y: i32, salt: i32) -> f32 {
 }
 
 fn draw_tile(x: f32, y: f32, tx: i32, ty: i32, exposed_top: bool) {
-    // Collision remains a simple 16x16 tile. Artwork is layered and irregular.
     draw_rectangle(x, y, TILE, TILE, Color::new(0.055, 0.048, 0.073, 1.0));
     draw_rectangle(
         x + 1.0,
@@ -1291,8 +1632,6 @@ fn draw_tile(x: f32, y: f32, tx: i32, ty: i32, exposed_top: bool) {
         Color::new(0.105, 0.087, 0.135, 1.0),
     );
 
-    // Uneven slate facets overlap the tile seams so the ground reads as rock,
-    // not as a checkerboard of identical squares.
     let n0 = tile_noise(tx, ty, 1);
     let n1 = tile_noise(tx, ty, 2);
     let n2 = tile_noise(tx, ty, 3);
@@ -1314,7 +1653,6 @@ fn draw_tile(x: f32, y: f32, tx: i32, ty: i32, exposed_top: bool) {
     );
 
     if exposed_top {
-        // Broken, rounded ledge lip with pale mineral highlights.
         draw_rectangle(x, y, TILE, 2.0, Color::new(0.23, 0.19, 0.29, 1.0));
         draw_ellipse(x + 4.0, y + 1.0, 5.5, 2.0, 0.0, Color::new(0.39, 0.32, 0.46, 1.0));
         draw_ellipse(x + 12.0, y + 1.5, 5.0, 2.2, 0.0, Color::new(0.30, 0.25, 0.37, 1.0));
@@ -1335,7 +1673,6 @@ fn draw_tile(x: f32, y: f32, tx: i32, ty: i32, exposed_top: bool) {
             Color::new(0.58, 0.48, 0.66, 0.55),
         );
 
-        // Tiny mineral grains embedded in the top surface.
         if n1 > 0.38 {
             draw_circle(
                 x + 3.0 + n2 * 8.0,
@@ -1349,7 +1686,6 @@ fn draw_tile(x: f32, y: f32, tx: i32, ty: i32, exposed_top: bool) {
         }
     }
 
-    // Fine fractures vary by world tile, so they do not repeat as a pattern.
     let cx = x + 3.0 + n1 * 7.0;
     draw_line(
         cx,
@@ -1377,7 +1713,6 @@ fn draw_tile(x: f32, y: f32, tx: i32, ty: i32, exposed_top: bool) {
     );
 }
 
-/// Recessed background stone column (non-solid) for cavern ruin depth.
 fn draw_pillar_tile(x: f32, y: f32, tx: i32, ty: i32) {
     let n = tile_noise(tx, ty, 7);
     draw_rectangle(x, y, TILE, TILE, Color::new(0.045, 0.038, 0.062, 0.62));
@@ -1395,7 +1730,6 @@ fn draw_pillar_tile(x: f32, y: f32, tx: i32, ty: i32) {
     }
 }
 
-/// Obsidian-violet crystal thorns (hazard tile).
 fn draw_thorn_tile(x: f32, y: f32, tx: i32, ty: i32) {
     let n0 = tile_noise(tx, ty, 4);
     let n1 = tile_noise(tx, ty, 5);
@@ -1403,7 +1737,6 @@ fn draw_thorn_tile(x: f32, y: f32, tx: i32, ty: i32) {
     let body = Color::new(0.11, 0.07, 0.16, 1.0);
     let rim = Color::new(0.66, 0.34, 0.95, 0.85);
 
-    // Three irregular jagged spikes grounded into the stone floor.
     let peaks = [
         (x + 3.0 + n0 * 1.5, y + 4.5 + n1 * 2.0),
         (x + 8.0 + (n1 - 0.5) * 2.0, y + 2.0 + n0 * 2.0),
@@ -1417,21 +1750,150 @@ fn draw_thorn_tile(x: f32, y: f32, tx: i32, ty: i32) {
     draw_rectangle(x, base_y - 2.0, TILE, 2.0, Color::new(0.06, 0.04, 0.09, 1.0));
 }
 
+fn draw_crumble(c: &CrumblePlatform, cam: Vec2, time: f32) {
+    if c.broken {
+        // Faint reforming outline so the player can tell it will return.
+        let alpha = (1.0 - c.respawn_timer / 3.0).clamp(0.0, 1.0) * 0.35;
+        draw_rectangle_lines(
+            c.rect.x - cam.x,
+            c.rect.y - cam.y,
+            c.rect.w,
+            c.rect.h,
+            1.0,
+            Color::new(0.65, 0.45, 0.85, alpha),
+        );
+        return;
+    }
+
+    let jitter = if c.triggered {
+        (time * 55.0).sin() * 1.6
+    } else {
+        0.0
+    };
+    let x = c.rect.x - cam.x + jitter;
+    let y = c.rect.y - cam.y;
+    draw_rectangle(x, y, c.rect.w, c.rect.h, Color::new(0.14, 0.11, 0.19, 1.0));
+    draw_rectangle(x, y, c.rect.w, 3.0, Color::new(0.45, 0.36, 0.56, 1.0));
+    draw_rectangle_lines(x, y, c.rect.w, c.rect.h, 1.0, Color::new(0.62, 0.48, 0.78, 0.55));
+    // Deep fracture lines signaling instability.
+    let cols = (c.rect.w / TILE).round() as i32;
+    for i in 0..cols {
+        let fx = x + i as f32 * TILE + 6.0;
+        draw_line(fx, y + 2.0, fx + 3.0, y + 9.0, 1.0, DARK);
+        draw_line(fx + 3.0, y + 9.0, fx - 1.0, y + 14.0, 1.0, DARK);
+    }
+}
+
+fn draw_breakable_wall(w: &BreakableWall, cam: Vec2) {
+    if w.broken {
+        return;
+    }
+    let x = w.rect.x - cam.x;
+    let y = w.rect.y - cam.y;
+    let body = if w.hit_flash > 0.0 {
+        Color::new(0.55, 0.32, 0.78, 1.0)
+    } else {
+        Color::new(0.13, 0.10, 0.17, 1.0)
+    };
+    draw_rectangle(x, y, w.rect.w, w.rect.h, body);
+    draw_rectangle_lines(x, y, w.rect.w, w.rect.h, 1.0, Color::new(0.40, 0.34, 0.48, 0.55));
+    // Glowing hairline cracks hinting the wall can be shattered.
+    draw_line(x + 3.0, y + 6.0, x + 12.0, y + 18.0, 1.2, DARK);
+    draw_line(x + 12.0, y + 18.0, x + 5.0, y + 32.0, 1.2, DARK);
+    draw_line(x + 5.0, y + 32.0, x + 11.0, y + 44.0, 1.2, DARK);
+    draw_line(
+        x + 4.0,
+        y + 7.0,
+        x + 11.0,
+        y + 18.0,
+        0.7,
+        Color::new(0.70, 0.40, 0.96, 0.55),
+    );
+}
+
+fn draw_tablet(tab: &LoreTablet, cam: Vec2, time: f32, active: bool) {
+    let x = tab.pos.x - cam.x;
+    let y = tab.pos.y - cam.y;
+    draw_rectangle(x - 8.0, y - 3.0, 16.0, 3.0, Color::new(0.18, 0.16, 0.24, 1.0));
+    draw_rectangle(x - 6.0, y - 24.0, 12.0, 21.0, Color::new(0.22, 0.20, 0.28, 1.0));
+    draw_rectangle_lines(
+        x - 6.0,
+        y - 24.0,
+        12.0,
+        21.0,
+        1.0,
+        Color::new(0.56, 0.50, 0.68, if active { 0.9 } else { 0.45 }),
+    );
+    let glow = if active {
+        0.85 + 0.15 * (time * 5.0).sin()
+    } else {
+        0.45
+    };
+    let rune_col = Color::new(0.72, 0.40, 0.98, glow);
+    draw_line(x - 3.0, y - 19.0, x + 3.0, y - 19.0, 1.0, rune_col);
+    draw_line(x - 3.0, y - 14.0, x + 2.0, y - 14.0, 1.0, rune_col);
+    draw_line(x - 2.0, y - 9.0, x + 3.0, y - 9.0, 1.0, rune_col);
+    if active {
+        draw_circle(x, y - 15.0, 16.0, Color::new(0.64, 0.26, 0.96, 0.12));
+    }
+}
+
+fn draw_iron_bell(bell: &IronBell, cam: Vec2, time: f32) {
+    let cx = bell.rect.x + bell.rect.w * 0.5 - cam.x;
+    let cy = bell.rect.y + bell.rect.h * 0.5 - cam.y;
+    let top_y = bell.anchor_y - cam.y;
+    let sway = if bell.sway_timer > 0.0 {
+        (time * 18.0).sin() * 4.5 * (bell.sway_timer / 1.4).clamp(0.0, 1.0)
+    } else {
+        (time * 1.4).sin() * 0.7
+    };
+
+    // Chain from cavern ceiling.
+    draw_line(cx, top_y, cx + sway * 0.4, cy - 12.0, 1.5, Color::new(0.32, 0.28, 0.40, 0.9));
+
+    let bx = cx + sway;
+    if bell.rung {
+        draw_circle(bx, cy, 24.0, Color::new(0.68, 0.34, 0.98, 0.16));
+    } else {
+        let pulse = 0.65 + 0.35 * (time * 3.5).sin();
+        draw_circle(bx, cy, 16.0 * pulse, Color::new(0.65, 0.30, 0.95, 0.10));
+    }
+
+    let metal = if bell.rung {
+        Color::new(0.42, 0.34, 0.56, 1.0)
+    } else {
+        Color::new(0.24, 0.21, 0.30, 1.0)
+    };
+    draw_circle(bx, cy - 5.0, 7.5, metal);
+    draw_triangle(
+        vec2(bx - 7.5, cy - 5.0),
+        vec2(bx - 12.0, cy + 10.0),
+        vec2(bx + 12.0, cy + 10.0),
+        metal,
+    );
+    draw_triangle(
+        vec2(bx + 7.5, cy - 5.0),
+        vec2(bx - 7.5, cy - 5.0),
+        vec2(bx + 12.0, cy + 10.0),
+        metal,
+    );
+    draw_line(bx - 12.0, cy + 10.0, bx + 12.0, cy + 10.0, 1.6, ASH);
+    // Clapper.
+    draw_circle(bx + sway * 0.4, cy + 12.0, 2.5, if bell.rung { PURPLE } else { ASH });
+}
+
 fn draw_brazier(pos: Vec2, cam: Vec2, time: f32) {
     let x = pos.x - cam.x;
     let y = pos.y - cam.y;
     let pulse = 0.82 + 0.18 * (time * 5.2 + pos.x * 0.1).sin();
 
-    // Soft ambient glow.
     draw_circle(x, y - 16.0, 22.0 * pulse, Color::new(0.58, 0.22, 0.92, 0.08));
     draw_circle(x, y - 16.0, 10.0 * pulse, Color::new(0.75, 0.40, 1.0, 0.18));
 
-    // Iron stem and bowl.
     draw_rectangle(x - 1.5, y - 13.0, 3.0, 13.0, Color::new(0.16, 0.14, 0.20, 1.0));
     draw_rectangle(x - 5.0, y - 2.0, 10.0, 2.0, Color::new(0.22, 0.19, 0.27, 1.0));
     draw_ellipse(x, y - 13.0, 5.5, 2.2, 0.0, Color::new(0.24, 0.21, 0.30, 1.0));
 
-    // Flickering violet flame.
     let sway = (time * 7.0 + pos.x).sin() * 1.2;
     draw_triangle(
         vec2(x - 3.5, y - 14.0),
@@ -1451,7 +1913,6 @@ fn draw_checkpoint(cp: &Checkpoint, cam: Vec2, time: f32) {
     let x = cp.pos.x - cam.x;
     let y = cp.pos.y - cam.y;
 
-    // Carved stone waystone obelisk.
     draw_rectangle(x - 6.0, y - 4.0, 12.0, 4.0, Color::new(0.18, 0.16, 0.23, 1.0));
     draw_rectangle(x - 4.0, y - 28.0, 8.0, 24.0, Color::new(0.24, 0.21, 0.30, 1.0));
     draw_triangle(
@@ -1486,13 +1947,12 @@ fn draw_shard(shard: &SoulShard, cam: Vec2, time: f32) {
     draw_poly(x, y, 4, 3.2, 0.0, Color::new(0.95, 0.88, 1.0, 0.96));
 }
 
-fn draw_exit_gate(gate: Rect, cam: Vec2, time: f32) {
+fn draw_exit_gate(gate: Rect, unlocked: bool, cam: Vec2, time: f32) {
     let x = gate.x - cam.x;
     let y = gate.y - cam.y;
     let cx = x + gate.w * 0.5;
     let pulse = 0.78 + 0.22 * (time * 2.6).sin();
 
-    // Stone archway pillars and lintel.
     let stone = Color::new(0.20, 0.17, 0.26, 1.0);
     let edge = Color::new(0.62, 0.55, 0.74, 0.60);
     draw_rectangle(x - 4.0, y - 6.0, gate.w + 8.0, 8.0, stone);
@@ -1500,37 +1960,67 @@ fn draw_exit_gate(gate: Rect, cam: Vec2, time: f32) {
     draw_rectangle(x + gate.w - 4.0, y, 7.0, gate.h, stone);
     draw_rectangle_lines(x - 4.0, y - 6.0, gate.w + 8.0, 8.0, 1.0, edge);
 
-    // Inner portal shimmer.
-    draw_rectangle(
-        x + 4.0,
-        y + 2.0,
-        gate.w - 8.0,
-        gate.h - 2.0,
-        Color::new(0.14, 0.06, 0.24, 0.88),
-    );
-    draw_ellipse(
-        cx,
-        y + gate.h * 0.5,
-        10.0 * pulse,
-        18.0 * pulse,
-        0.0,
-        Color::new(0.68, 0.34, 0.98, 0.28 * pulse),
-    );
-    draw_ellipse(
-        cx,
-        y + gate.h * 0.5,
-        4.5 * pulse,
-        11.0 * pulse,
-        0.0,
-        Color::new(0.92, 0.82, 1.0, 0.65 * pulse),
-    );
-    draw_poly(cx, y - 2.0, 4, 4.0, 0.0, PURPLE);
+    if unlocked {
+        draw_rectangle(
+            x + 4.0,
+            y + 2.0,
+            gate.w - 8.0,
+            gate.h - 2.0,
+            Color::new(0.14, 0.06, 0.24, 0.88),
+        );
+        draw_ellipse(
+            cx,
+            y + gate.h * 0.5,
+            10.0 * pulse,
+            18.0 * pulse,
+            0.0,
+            Color::new(0.68, 0.34, 0.98, 0.28 * pulse),
+        );
+        draw_ellipse(
+            cx,
+            y + gate.h * 0.5,
+            4.5 * pulse,
+            11.0 * pulse,
+            0.0,
+            Color::new(0.92, 0.82, 1.0, 0.65 * pulse),
+        );
+        draw_poly(cx, y - 2.0, 4, 4.0, 0.0, PURPLE);
+    } else {
+        // Sealed iron bars + violet lock sigil until the Iron Bell is rung.
+        draw_rectangle(
+            x + 4.0,
+            y + 2.0,
+            gate.w - 8.0,
+            gate.h - 2.0,
+            Color::new(0.05, 0.04, 0.08, 0.92),
+        );
+        for i in 1..=3 {
+            let bx = x + 4.0 + i as f32 * ((gate.w - 8.0) / 4.0);
+            draw_line(bx, y + 2.0, bx, y + gate.h, 1.6, Color::new(0.32, 0.28, 0.40, 0.95));
+        }
+        draw_line(
+            x + 4.0,
+            y + gate.h * 0.45,
+            x + gate.w - 4.0,
+            y + gate.h * 0.55,
+            1.4,
+            PURPLE,
+        );
+        draw_line(
+            x + 4.0,
+            y + gate.h * 0.55,
+            x + gate.w - 4.0,
+            y + gate.h * 0.45,
+            1.4,
+            PURPLE,
+        );
+        draw_poly(cx, y - 2.0, 4, 3.5, 0.0, Color::new(0.28, 0.24, 0.35, 1.0));
+    }
 }
 
 fn draw_cave_background(cam: Vec2, time: f32, background: &Texture2D, view: &View) {
     clear_background(Color::from_rgba(10, 8, 17, 255));
 
-    // Cover the whole view (plus a margin for gentle parallax drift).
     let aspect = background.width() / background.height().max(1.0);
     let mut bh = (view.w + 180.0) / aspect;
     if bh < view.h + 100.0 {
@@ -1538,7 +2028,6 @@ fn draw_cave_background(cam: Vec2, time: f32, background: &Texture2D, view: &Vie
     }
     let bw = bh * aspect;
 
-    // Clamped parallax so the background never runs off-edge on wide maps.
     let max_px = ((bw - view.w) * 0.45).max(0.0);
     let max_py = ((bh - view.h) * 0.45).max(0.0);
     let px = (cam.x * 0.025).clamp(-max_px, max_px);
@@ -1557,15 +2046,12 @@ fn draw_cave_background(cam: Vec2, time: f32, background: &Texture2D, view: &Vie
     draw_motes(time, view.w, view.h, 1.0);
 }
 
-/// Which cell of hero_sheet.png to show: (row, column).
 fn hero_frame(p: &Player) -> (usize, usize) {
-    // Sword swing: 8 frames over the swing time (painted slash is in frames 1-5).
     if p.attack_cooldown > 0.0 {
         let t = 1.0 - p.attack_cooldown / ATTACK_TIME;
         return (ROW_ATTACK, ((t * 8.0) as usize).min(7));
     }
 
-    // In the air: rising -> apex -> falling.
     if !p.on_ground {
         let vy = p.vel.y;
         let c = if vy < -300.0 {
@@ -1599,8 +2085,6 @@ fn hero_frame(p: &Player) -> (usize, usize) {
     (ROW_IDLE, ((p.anim_time * 8.0) as usize) % 8)
 }
 
-/// Drawn at native resolution on top of the world. Uses the animated sheet if
-/// it loaded, the old single image if only that loaded, or a plain shape.
 fn draw_player(p: &Player, cam: Vec2, sheet: Option<&Texture2D>, single: Option<&Texture2D>) {
     let x = p.pos.x.round() - cam.x;
     let y = p.pos.y.round() - cam.y;
@@ -1671,7 +2155,6 @@ fn draw_player(p: &Player, cam: Vec2, sheet: Option<&Texture2D>, single: Option<
     }
 }
 
-/// Background, tiles, props, collectibles, and enemies. Drawn into the 2x render target.
 fn draw_world(level: &Level, cam: Vec2, background: &Texture2D, time: f32, view: &View) {
     draw_cave_background(cam, time, background, view);
 
@@ -1681,7 +2164,6 @@ fn draw_world(level: &Level, cam: Vec2, background: &Texture2D, time: f32, view:
     let ty0 = (cam.y / TILE).floor().max(0.0) as usize;
     let ty1 = (((cam.y + view.h) / TILE).ceil() as usize + 1).min(map.h);
 
-    // Pass 1: recessed background pillars.
     for ty in ty0..ty1 {
         for tx in tx0..tx1 {
             if map.tiles[ty * map.w + tx] == TILE_PILLAR {
@@ -1695,7 +2177,6 @@ fn draw_world(level: &Level, cam: Vec2, background: &Texture2D, time: f32, view:
         }
     }
 
-    // Pass 2: solid stone and obsidian thorns.
     for ty in ty0..ty1 {
         for tx in tx0..tx1 {
             let t = map.tiles[ty * map.w + tx];
@@ -1719,13 +2200,30 @@ fn draw_world(level: &Level, cam: Vec2, background: &Texture2D, time: f32, view:
         }
     }
 
-    // Pass 3: environmental landmarks & collectibles (culled to view).
     let left = cam.x - 64.0;
     let right = cam.x + view.w + 64.0;
+
+    for c in &level.crumbles {
+        if c.rect.x + c.rect.w >= left && c.rect.x <= right {
+            draw_crumble(c, cam, time);
+        }
+    }
+
+    for w in &level.walls {
+        if w.rect.x + w.rect.w >= left && w.rect.x <= right {
+            draw_breakable_wall(w, cam);
+        }
+    }
 
     for &b in &level.braziers {
         if b.x >= left && b.x <= right {
             draw_brazier(b, cam, time);
+        }
+    }
+
+    for (i, tab) in level.tablets.iter().enumerate() {
+        if tab.pos.x >= left && tab.pos.x <= right {
+            draw_tablet(tab, cam, time, level.active_lore == Some(i));
         }
     }
 
@@ -1735,8 +2233,12 @@ fn draw_world(level: &Level, cam: Vec2, background: &Texture2D, time: f32, view:
         }
     }
 
+    if level.bell.rect.x + level.bell.rect.w >= left && level.bell.rect.x <= right {
+        draw_iron_bell(&level.bell, cam, time);
+    }
+
     if level.exit_gate.x + level.exit_gate.w >= left && level.exit_gate.x <= right {
-        draw_exit_gate(level.exit_gate, cam, time);
+        draw_exit_gate(level.exit_gate, level.gate_unlocked, cam, time);
     }
 
     for shard in &level.shards {
@@ -1747,12 +2249,52 @@ fn draw_world(level: &Level, cam: Vec2, background: &Texture2D, time: f32, view:
 
     for enemy in &level.enemies {
         if enemy.alive && enemy.pos.x + enemy.size.x >= left && enemy.pos.x <= right {
-            draw_enemy(enemy, cam);
+            draw_enemy(enemy, cam, time);
         }
+    }
+
+    // Soul Crescent Waves.
+    for wv in &level.waves {
+        let wx = wv.pos.x - cam.x;
+        let wy = wv.pos.y - cam.y;
+        let dir = if wv.vel_x >= 0.0 { 1.0 } else { -1.0 };
+        draw_slash_ribbon(
+            vec2(wx, wy),
+            16.0,
+            -1.15,
+            2.3,
+            5.0,
+            Color::new(0.72, 0.34, 1.0, 0.85),
+            dir,
+        );
+        draw_slash_ribbon(
+            vec2(wx, wy),
+            14.0,
+            -1.05,
+            2.1,
+            2.2,
+            Color::new(0.96, 0.90, 1.0, 0.96),
+            dir,
+        );
+    }
+
+    // Enemy Violet Orbs.
+    for orb in &level.orbs {
+        let ox = orb.pos.x - cam.x;
+        let oy = orb.pos.y - cam.y;
+        draw_circle(ox, oy, 7.5, Color::new(0.65, 0.25, 0.96, 0.30));
+        draw_circle(ox, oy, 4.2, PURPLE);
+        draw_circle(ox, oy, 2.0, WHITE);
+    }
+
+    // Ink & violet particles.
+    for p in &level.particles {
+        let alpha = (p.life / p.max_life).clamp(0.0, 1.0);
+        let c = Color::new(p.color.r, p.color.g, p.color.b, p.color.a * alpha);
+        draw_circle(p.pos.x - cam.x, p.pos.y - cam.y, p.size * alpha, c);
     }
 }
 
-/// Bundled Cinzel first, then the font the CI downloads, else the built-in one.
 async fn load_ui_font() -> Option<Font> {
     for name in ["cinzel.ttf", "font.ttf"] {
         match load_ttf_font(name).await {
@@ -1763,7 +2305,7 @@ async fn load_ui_font() -> Option<Font> {
     None
 }
 
-fn draw_enemy(enemy: &Enemy, cam: Vec2) {
+fn draw_enemy(enemy: &Enemy, cam: Vec2, time: f32) {
     if !enemy.alive {
         return;
     }
@@ -1775,18 +2317,20 @@ fn draw_enemy(enemy: &Enemy, cam: Vec2) {
         EnemyKind::Sentinel => Color::new(0.22, 0.21, 0.26, 1.0),
         EnemyKind::Stalker => Color::new(0.16, 0.13, 0.22, 1.0),
         EnemyKind::Warden => Color::new(0.25, 0.22, 0.30, 1.0),
+        EnemyKind::Wisp => Color::new(0.18, 0.12, 0.28, 0.92),
     };
     let body = if enemy.hurt_timer > 0.0 { PURPLE } else { base_body };
 
-    // Ground shadow.
-    draw_ellipse(
-        cx,
-        y + enemy.size.y - 1.0,
-        enemy.size.x * 0.62,
-        3.0,
-        0.0,
-        Color::new(0.0, 0.0, 0.0, 0.55),
-    );
+    if enemy.kind != EnemyKind::Wisp {
+        draw_ellipse(
+            cx,
+            y + enemy.size.y - 1.0,
+            enemy.size.x * 0.62,
+            3.0,
+            0.0,
+            Color::new(0.0, 0.0, 0.0, 0.55),
+        );
+    }
 
     match enemy.kind {
         EnemyKind::Sentinel => {
@@ -1809,25 +2353,24 @@ fn draw_enemy(enemy: &Enemy, cam: Vec2) {
             draw_circle(cx + 3.0, y + 6.0, 1.5, PURPLE);
         }
         EnemyKind::Stalker => {
-            // Hunched, quicker cavern lurker with a narrow bone visage.
-            draw_ellipse(cx, y + 13.0, 7.5, 5.5, 0.0, body);
+            let crouch = if enemy.attack_windup > 0.0 { 3.0 } else { 0.0 };
+            draw_ellipse(cx, y + 13.0 + crouch, 7.5, 5.5 - crouch * 0.3, 0.0, body);
             draw_triangle(
-                vec2(cx - 6.0, y + 15.0),
+                vec2(cx - 6.0, y + 15.0 + crouch * 0.5),
                 vec2(cx - 9.0, y + 20.0),
                 vec2(cx - 1.0, y + 18.0),
                 body,
             );
             draw_triangle(
-                vec2(cx + 6.0, y + 15.0),
+                vec2(cx + 6.0, y + 15.0 + crouch * 0.5),
                 vec2(cx + 9.0, y + 20.0),
                 vec2(cx + 1.0, y + 18.0),
                 body,
             );
-            draw_ellipse(cx + enemy.facing * 2.0, y + 7.0, 6.0, 5.0, 0.0, ASH);
-            draw_circle(cx + enemy.facing * 4.0, y + 7.0, 1.6, PURPLE);
+            draw_ellipse(cx + enemy.facing * 2.0, y + 7.0 + crouch, 6.0, 5.0, 0.0, ASH);
+            draw_circle(cx + enemy.facing * 4.0, y + 7.0 + crouch, 1.6, PURPLE);
         }
         EnemyKind::Warden => {
-            // Tall armored gatekeeper with horned pale mask.
             draw_rectangle(x + 3.0, y + 11.0, 16.0, 17.0, body);
             draw_triangle(
                 vec2(x + 3.0, y + 15.0),
@@ -1841,7 +2384,6 @@ fn draw_enemy(enemy: &Enemy, cam: Vec2) {
                 vec2(x + 12.0, y + 26.0),
                 body,
             );
-            // Horns.
             draw_triangle(
                 vec2(cx - 6.0, y + 4.0),
                 vec2(cx - 9.0, y - 5.0),
@@ -1858,30 +2400,59 @@ fn draw_enemy(enemy: &Enemy, cam: Vec2) {
             draw_circle(cx, y + 7.5, 6.0, Color::new(0.10, 0.08, 0.14, 1.0));
             draw_circle(cx - 3.2, y + 7.5, 1.7, PURPLE);
             draw_circle(cx + 3.2, y + 7.5, 1.7, PURPLE);
+
+            // Visible front shield bar when guarding.
+            if enemy.is_guarding() {
+                let sx = cx + enemy.facing * 12.0;
+                let sc = if enemy.guard_flash > 0.0 {
+                    WHITE
+                } else {
+                    Color::new(0.72, 0.68, 0.82, 0.85)
+                };
+                draw_line(sx, y + 6.0, sx, y + 25.0, 2.5, sc);
+            }
+        }
+        EnemyKind::Wisp => {
+            let glow = 0.75 + 0.25 * (time * 6.0).sin();
+            draw_circle(cx, y + 9.0, 13.0 * glow, Color::new(0.62, 0.25, 0.96, 0.16));
+            draw_triangle(
+                vec2(cx - 7.0, y + 9.0),
+                vec2(cx, y + 21.0),
+                vec2(cx + 7.0, y + 9.0),
+                body,
+            );
+            draw_circle(cx, y + 7.0, 6.8, ASH);
+            draw_circle(cx, y + 7.0, 4.6, Color::new(0.10, 0.08, 0.16, 1.0));
+            draw_circle(cx + enemy.facing * 2.0, y + 7.0, 1.8, PURPLE);
+            if enemy.attack_windup > 0.0 {
+                draw_circle(cx, y + 7.0, 9.0, Color::new(0.85, 0.55, 1.0, 0.40));
+            }
         }
     }
 
-    // Weapon telegraph and forward thrust.
-    let wind = enemy.attack_windup > 0.0;
-    let thrust = enemy.is_thrusting();
-    let reach = enemy.weapon_reach();
-    let hand = vec2(cx, y + enemy.size.y * 0.62);
-    let len = if thrust {
-        reach + 8.0
-    } else if wind {
-        reach + 1.0
-    } else {
-        reach - 6.0
-    };
-    let tip = vec2(
-        hand.x + enemy.facing * len,
-        hand.y + if wind { -10.0 } else { 2.0 },
-    );
-    draw_line(hand.x, hand.y, tip.x, tip.y, 3.0, Color::new(0.24, 0.20, 0.19, 1.0));
-    draw_line(tip.x - enemy.facing * 5.0, tip.y - 3.0, tip.x, tip.y, 2.0, ASH);
-    draw_line(tip.x, tip.y, tip.x - enemy.facing * 5.0, tip.y + 3.0, 2.0, ASH);
-    if wind {
-        draw_circle(hand.x + enemy.facing * 18.0, hand.y - 7.0, 3.0, PURPLE);
+    // Melee weapon telegraph & thrust for ground enemies.
+    if enemy.kind != EnemyKind::Wisp {
+        let wind = enemy.attack_windup > 0.0;
+        let thrust = enemy.is_thrusting();
+        let reach = enemy.weapon_reach();
+        let hand = vec2(cx, y + enemy.size.y * 0.62);
+        let len = if thrust {
+            reach + 8.0
+        } else if wind {
+            reach + 1.0
+        } else {
+            reach - 6.0
+        };
+        let tip = vec2(
+            hand.x + enemy.facing * len,
+            hand.y + if wind { -10.0 } else { 2.0 },
+        );
+        draw_line(hand.x, hand.y, tip.x, tip.y, 3.0, Color::new(0.24, 0.20, 0.19, 1.0));
+        draw_line(tip.x - enemy.facing * 5.0, tip.y - 3.0, tip.x, tip.y, 2.0, ASH);
+        draw_line(tip.x, tip.y, tip.x - enemy.facing * 5.0, tip.y + 3.0, 2.0, ASH);
+        if wind {
+            draw_circle(hand.x + enemy.facing * 18.0, hand.y - 7.0, 3.0, PURPLE);
+        }
     }
 
     // Enemy health pips.
@@ -1980,7 +2551,6 @@ fn draw_sword_effect(player: &Player, cam: Vec2, am: f32) {
     }
 }
 
-/// Loads a PNG/JPEG from the assets folder WITHOUT ever panicking.
 async fn load_texture_safe(path: &str) -> Option<Texture2D> {
     let bytes = match macroquad::file::load_file(path).await {
         Ok(b) => b,
@@ -2006,7 +2576,6 @@ async fn load_texture_safe(path: &str) -> Option<Texture2D> {
     }
 }
 
-/// Walks every Ogg page and checks it is complete and that its checksum matches.
 fn ogg_pages_ok(b: &[u8]) -> Result<(), String> {
     let mut table = [0u32; 256];
     for i in 0..256u32 {
@@ -2051,7 +2620,6 @@ fn ogg_pages_ok(b: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Checks an audio file before macroquad decodes it.
 fn audio_bytes_ok(bytes: &[u8]) -> Result<(), String> {
     let is_ogg = bytes.starts_with(b"OggS");
     if is_ogg {
@@ -2185,6 +2753,7 @@ async fn main() {
         if state == GameState::Playing {
             world_time += dt;
             level.banner_timer = (level.banner_timer - dt).max(0.0);
+            level.shake = (level.shake - dt * 14.0).max(0.0);
         }
 
         let press_screen = pointer_pressed();
@@ -2350,6 +2919,14 @@ async fn main() {
                 player.dash_timer = 0.20;
                 player.dash_cooldown = 0.65;
                 player.invuln = player.invuln.max(0.20);
+                spawn_burst(
+                    &mut level.particles,
+                    player.pos + player.size * 0.5,
+                    6,
+                    75.0,
+                    PURPLE,
+                    world_time,
+                );
             }
             if flip_request && player.dash_cooldown <= 0.0 {
                 if let Some(sound) = &flip_sound {
@@ -2373,17 +2950,46 @@ async fn main() {
 
             acc += dt;
             while acc >= DT {
+                // Brief tactile hit-stop on heavy impacts.
+                if level.hit_stop > 0.0 {
+                    level.hit_stop = (level.hit_stop - DT).max(0.0);
+                    acc -= DT;
+                    continue;
+                }
+
                 let was_grounded = player.on_ground;
                 let old_attack = player.attack_active;
 
-                player.update(
+                let fired_wave = player.update(
                     &level.map,
+                    &level.crumbles,
+                    &level.walls,
                     level.spawn_pos,
                     dir,
                     jump_pressed,
                     jump_held,
                     attack_queued,
                 );
+
+                if fired_wave {
+                    level.waves.push(SoulWave {
+                        pos: vec2(
+                            player.pos.x + player.size.x * 0.5 + player.facing * 14.0,
+                            player.pos.y + player.size.y * 0.5,
+                        ),
+                        vel_x: player.facing * 330.0,
+                        life: 0.75,
+                    });
+                    level.shake = level.shake.max(2.2);
+                    spawn_burst(
+                        &mut level.particles,
+                        player.pos + player.size * 0.5,
+                        10,
+                        110.0,
+                        Color::new(0.90, 0.72, 1.0, 1.0),
+                        world_time,
+                    );
+                }
 
                 if was_grounded && player.vel.y < -80.0 {
                     if let Some(sound) = &jump_sound {
@@ -2406,6 +3012,14 @@ async fn main() {
                             },
                         );
                     }
+                    spawn_burst(
+                        &mut level.particles,
+                        vec2(player.pos.x + player.size.x * 0.5, player.pos.y + player.size.y),
+                        4,
+                        45.0,
+                        ASH,
+                        world_time,
+                    );
                 }
                 if old_attack <= 0.0 && player.attack_active > 0.0 {
                     if let Some(sound) = &sword_sound {
@@ -2419,7 +3033,63 @@ async fn main() {
                     }
                 }
 
+                // Update particles.
+                for p in &mut level.particles {
+                    p.pos += p.vel * DT;
+                    p.vel.y += 220.0 * DT;
+                    p.life -= DT;
+                }
+                level.particles.retain(|p| p.life > 0.0);
+
+                // Update crumbling platforms.
+                let feet_probe = Rect::new(
+                    player.pos.x + 1.0,
+                    player.pos.y + player.size.y,
+                    player.size.x - 2.0,
+                    3.0,
+                );
+                for c in &mut level.crumbles {
+                    if c.broken {
+                        c.respawn_timer -= DT;
+                        if c.respawn_timer <= 0.0 {
+                            c.broken = false;
+                            c.triggered = false;
+                        }
+                    } else {
+                        if !c.triggered && overlaps(feet_probe, c.rect) {
+                            c.triggered = true;
+                            c.shake_timer = 0.65;
+                        }
+                        if c.triggered {
+                            c.shake_timer -= DT;
+                            if c.shake_timer <= 0.0 {
+                                c.broken = true;
+                                c.respawn_timer = 3.0;
+                                spawn_burst(
+                                    &mut level.particles,
+                                    c.rect.center(),
+                                    10,
+                                    85.0,
+                                    ASH,
+                                    world_time,
+                                );
+                            }
+                        }
+                    }
+                }
+
                 let player_box = Rect::new(player.pos.x, player.pos.y, player.size.x, player.size.y);
+
+                // Lore Tablet proximity detection.
+                level.active_lore = None;
+                for (i, tab) in level.tablets.iter_mut().enumerate() {
+                    let t_box = Rect::new(tab.pos.x - 22.0, tab.pos.y - 38.0, 44.0, 38.0);
+                    if overlaps(player_box, t_box) {
+                        tab.read = true;
+                        level.active_lore = Some(i);
+                        break;
+                    }
+                }
 
                 // Waystone checkpoints.
                 for cp in &mut level.checkpoints {
@@ -2432,6 +3102,14 @@ async fn main() {
                             level.banner_title = "WAYSTONE KINDLED";
                             level.banner_sub = "CHECKPOINT RESTORED";
                             level.banner_timer = 2.6;
+                            spawn_burst(
+                                &mut level.particles,
+                                vec2(cp.pos.x, cp.pos.y - 20.0),
+                                14,
+                                115.0,
+                                PURPLE,
+                                world_time,
+                            );
                             if let Some(sound) = &flip_sound {
                                 macroquad::audio::play_sound(
                                     sound,
@@ -2445,16 +3123,25 @@ async fn main() {
                     }
                 }
 
-                // Soul Shards (collectibles + 1 mask heal if injured).
+                // Soul Shards (+35 Soul, +1 mask heal if injured).
                 for shard in &mut level.shards {
                     if !shard.collected {
                         let s_box = Rect::new(shard.pos.x - 8.0, shard.pos.y - 8.0, 16.0, 16.0);
                         if overlaps(player_box, s_box) {
                             shard.collected = true;
                             level.shards_collected += 1;
+                            player.soul = (player.soul + 35.0).min(100.0);
                             if player.health < 5 {
                                 player.health += 1;
                             }
+                            spawn_burst(
+                                &mut level.particles,
+                                shard.pos,
+                                10,
+                                95.0,
+                                PURPLE,
+                                world_time,
+                            );
                             if let Some(sound) = &flip_sound {
                                 macroquad::audio::play_sound(
                                     sound,
@@ -2468,9 +3155,208 @@ async fn main() {
                     }
                 }
 
+                // Sword hitbox.
+                let sword_box = if player.attack_active > 0.0 {
+                    let hit_x = if player.facing > 0.0 {
+                        player.pos.x + player.size.x
+                    } else {
+                        player.pos.x - 30.0
+                    };
+                    Some(Rect::new(hit_x, player.pos.y + 2.0, 30.0, 24.0))
+                } else {
+                    None
+                };
+
+                // Air Pogo off obsidian thorns when swinging mid-air!
+                if let Some(sb) = sword_box {
+                    if !player.on_ground && !player.pogo_used {
+                        let tx0 = (sb.x / TILE).floor() as i32;
+                        let tx1 = ((sb.x + sb.w) / TILE).floor() as i32;
+                        let ty0 = ((sb.y + 8.0) / TILE).floor() as i32;
+                        let ty1 = ((sb.y + sb.h + 4.0) / TILE).floor() as i32;
+                        let mut hit_thorn = false;
+                        for ty in ty0..=ty1 {
+                            for tx in tx0..=tx1 {
+                                if level.map.is_hazard(tx, ty) {
+                                    hit_thorn = true;
+                                }
+                            }
+                        }
+                        if hit_thorn {
+                            player.vel.y = -325.0;
+                            player.pogo_used = true;
+                            level.shake = level.shake.max(1.8);
+                            spawn_burst(
+                                &mut level.particles,
+                                vec2(sb.x + sb.w * 0.5, sb.y + sb.h),
+                                7,
+                                80.0,
+                                WHITE,
+                                world_time,
+                            );
+                            if let Some(sound) = &sword_hit_sound {
+                                macroquad::audio::play_sound(
+                                    sound,
+                                    macroquad::audio::PlaySoundParams {
+                                        looped: false,
+                                        volume: 0.55,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // Breakable cracked walls.
+                for w in &mut level.walls {
+                    w.hit_flash = (w.hit_flash - DT).max(0.0);
+                    if !w.broken {
+                        if let Some(sb) = sword_box {
+                            if w.hit_flash <= 0.0 && overlaps(sb, w.rect) {
+                                w.health -= 1;
+                                w.hit_flash = 0.22;
+                                level.hit_stop = 0.035;
+                                level.shake = level.shake.max(3.0);
+                                spawn_burst(
+                                    &mut level.particles,
+                                    w.rect.center(),
+                                    10,
+                                    105.0,
+                                    ASH,
+                                    world_time,
+                                );
+                                if let Some(sound) = &sword_hit_sound {
+                                    macroquad::audio::play_sound(
+                                        sound,
+                                        macroquad::audio::PlaySoundParams {
+                                            looped: false,
+                                            volume: 0.80,
+                                        },
+                                    );
+                                }
+                                if w.health <= 0 {
+                                    w.broken = true;
+                                    level.banner_title = "SECRET UNCOVERED";
+                                    level.banner_sub = "THE CRACKED STONE GIVES WAY";
+                                    level.banner_timer = 2.4;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Iron Bell in Zone 5 (unseals the Waygate when struck!).
+                level.bell.sway_timer = (level.bell.sway_timer - DT).max(0.0);
+                let mut ring_bell = false;
+                if let Some(sb) = sword_box {
+                    if !level.bell.rung && overlaps(sb, level.bell.rect) {
+                        ring_bell = true;
+                    }
+                }
+                for wv in &level.waves {
+                    let w_box = Rect::new(wv.pos.x - 10.0, wv.pos.y - 12.0, 20.0, 24.0);
+                    if !level.bell.rung && overlaps(w_box, level.bell.rect) {
+                        ring_bell = true;
+                    }
+                }
+                if ring_bell {
+                    level.bell.rung = true;
+                    level.bell.sway_timer = 1.4;
+                    level.gate_unlocked = true;
+                    level.hit_stop = 0.05;
+                    level.shake = 4.5;
+                    level.banner_title = "IRON BELL RUNG";
+                    level.banner_sub = "THE FIRST WAYGATE UNSEALS";
+                    level.banner_timer = 3.0;
+                    spawn_burst(
+                        &mut level.particles,
+                        level.bell.rect.center(),
+                        18,
+                        145.0,
+                        PURPLE,
+                        world_time,
+                    );
+                    if let Some(sound) = &sword_hit_sound {
+                        macroquad::audio::play_sound(
+                            sound,
+                            macroquad::audio::PlaySoundParams {
+                                looped: false,
+                                volume: 0.90,
+                            },
+                        );
+                    }
+                }
+
+                // Update Soul Crescent Waves (pierce enemies and break Warden guards!).
+                for wv in &mut level.waves {
+                    wv.pos.x += wv.vel_x * DT;
+                    wv.life -= DT;
+                    let tx = (wv.pos.x / TILE).floor() as i32;
+                    let ty = (wv.pos.y / TILE).floor() as i32;
+                    if level.map.solid(tx, ty) {
+                        wv.life = 0.0;
+                        spawn_burst(&mut level.particles, wv.pos, 8, 90.0, PURPLE, world_time);
+                    }
+                }
+                level.waves.retain(|w| w.life > 0.0);
+
+                // Update Enemy Orbs.
+                for orb in &mut level.orbs {
+                    orb.pos += orb.vel * DT;
+                    orb.life -= DT;
+                    let tx = (orb.pos.x / TILE).floor() as i32;
+                    let ty = (orb.pos.y / TILE).floor() as i32;
+                    if level.map.solid(tx, ty) {
+                        orb.life = 0.0;
+                        spawn_burst(&mut level.particles, orb.pos, 5, 65.0, PURPLE, world_time);
+                        continue;
+                    }
+                    let o_box = Rect::new(orb.pos.x - 4.0, orb.pos.y - 4.0, 8.0, 8.0);
+                    // Player can deflect/destroy orbs with a sword swing!
+                    if let Some(sb) = sword_box {
+                        if overlaps(sb, o_box) {
+                            orb.life = 0.0;
+                            player.soul = (player.soul + 15.0).min(100.0);
+                            spawn_burst(&mut level.particles, orb.pos, 6, 85.0, WHITE, world_time);
+                            continue;
+                        }
+                    }
+                    if player.invuln <= 0.0 && overlaps(o_box, player_box) {
+                        orb.life = 0.0;
+                        player.health -= 1;
+                        player.invuln = 0.85;
+                        player.vel.x = if orb.vel.x >= 0.0 { 160.0 } else { -160.0 };
+                        player.vel.y = -170.0;
+                        level.shake = level.shake.max(3.5);
+                        if let Some(sound) = &player_damage_sound {
+                            macroquad::audio::play_sound(
+                                sound,
+                                macroquad::audio::PlaySoundParams {
+                                    looped: false,
+                                    volume: 0.78,
+                                },
+                            );
+                        }
+                        if player.health <= 0 {
+                            if let Some(sound) = &death_sound {
+                                macroquad::audio::play_sound(
+                                    sound,
+                                    macroquad::audio::PlaySoundParams {
+                                        looped: false,
+                                        volume: 0.90,
+                                    },
+                                );
+                            }
+                            player = Player::at(level.spawn_pos);
+                        }
+                    }
+                }
+                level.orbs.retain(|o| o.life > 0.0);
+
                 // Obsidian thorn hazards.
                 if player.invuln <= 0.0 && player.touches_hazard(&level.map) {
                     player.health -= 1;
+                    level.shake = level.shake.max(3.5);
                     if let Some(sound) = &player_damage_sound {
                         macroquad::audio::play_sound(
                             sound,
@@ -2497,25 +3383,13 @@ async fn main() {
                     }
                 }
 
-                // Sword hitbox (cleaves any overlapping enemy not already in hurt_timer).
-                let sword_box = if player.attack_active > 0.0 {
-                    let hit_x = if player.facing > 0.0 {
-                        player.pos.x + player.size.x
-                    } else {
-                        player.pos.x - 30.0
-                    };
-                    Some(Rect::new(hit_x, player.pos.y + 3.0, 30.0, 20.0))
-                } else {
-                    None
-                };
-
-                // Enemies: update, player sword hits, enemy thrusts, and contact damage.
+                // Enemies: update, Soul Wave hits, sword hits (with Warden shield & Air Pogo), attacks.
                 for enemy in &mut level.enemies {
                     if !enemy.alive {
                         continue;
                     }
                     let was_thrusting = enemy.is_thrusting();
-                    enemy.update(&player);
+                    enemy.update(&player, &mut level.orbs);
 
                     if !was_thrusting
                         && enemy.is_thrusting()
@@ -2534,9 +3408,22 @@ async fn main() {
 
                     let enemy_box = Rect::new(enemy.pos.x, enemy.pos.y, enemy.size.x, enemy.size.y);
 
-                    if let Some(sb) = sword_box {
-                        if enemy.hurt_timer <= 0.0 && overlaps(sb, enemy_box) {
-                            enemy.damage(player.facing);
+                    // Soul Crescent Wave hits (deals 2 damage and breaks Warden shields!).
+                    for wv in &level.waves {
+                        let w_box = Rect::new(wv.pos.x - 12.0, wv.pos.y - 14.0, 24.0, 28.0);
+                        if enemy.hurt_timer <= 0.0 && overlaps(w_box, enemy_box) {
+                            let dir_w = if wv.vel_x >= 0.0 { 1.0 } else { -1.0 };
+                            enemy.damage(2, dir_w);
+                            level.hit_stop = 0.04;
+                            level.shake = level.shake.max(3.0);
+                            spawn_burst(
+                                &mut level.particles,
+                                enemy_box.center(),
+                                10,
+                                120.0,
+                                PURPLE,
+                                world_time,
+                            );
                             if !enemy.alive {
                                 level.enemies_slain += 1;
                             }
@@ -2545,9 +3432,76 @@ async fn main() {
                                     sound,
                                     macroquad::audio::PlaySoundParams {
                                         looped: false,
-                                        volume: 0.82,
+                                        volume: 0.85,
                                     },
                                 );
+                            }
+                        }
+                    }
+
+                    if !enemy.alive {
+                        continue;
+                    }
+
+                    // Player melee sword hit.
+                    if let Some(sb) = sword_box {
+                        if enemy.hurt_timer <= 0.0 && overlaps(sb, enemy_box) {
+                            let hit_from_front = (player.pos.x - enemy.pos.x) * enemy.facing > 0.0;
+                            if enemy.is_guarding() && hit_from_front {
+                                // Clang off the Warden's front guard!
+                                enemy.guard_flash = 0.22;
+                                enemy.hurt_timer = 0.18;
+                                player.vel.x = -player.facing * 130.0;
+                                level.shake = level.shake.max(2.0);
+                                spawn_burst(
+                                    &mut level.particles,
+                                    vec2(
+                                        enemy.pos.x + enemy.size.x * 0.5 + enemy.facing * 10.0,
+                                        enemy.pos.y + 14.0,
+                                    ),
+                                    7,
+                                    95.0,
+                                    WHITE,
+                                    world_time,
+                                );
+                                if let Some(sound) = &sword_hit_sound {
+                                    macroquad::audio::play_sound(
+                                        sound,
+                                        macroquad::audio::PlaySoundParams {
+                                            looped: false,
+                                            volume: 0.55,
+                                        },
+                                    );
+                                }
+                            } else {
+                                enemy.damage(1, player.facing);
+                                player.soul = (player.soul + 25.0).min(100.0);
+                                level.hit_stop = 0.042;
+                                level.shake = level.shake.max(2.6);
+                                if !player.on_ground && !player.pogo_used && player.pos.y < enemy.pos.y {
+                                    player.vel.y = -320.0;
+                                    player.pogo_used = true;
+                                }
+                                spawn_burst(
+                                    &mut level.particles,
+                                    enemy_box.center(),
+                                    if enemy.alive { 8 } else { 14 },
+                                    if enemy.alive { 95.0 } else { 130.0 },
+                                    PURPLE,
+                                    world_time,
+                                );
+                                if !enemy.alive {
+                                    level.enemies_slain += 1;
+                                }
+                                if let Some(sound) = &sword_hit_sound {
+                                    macroquad::audio::play_sound(
+                                        sound,
+                                        macroquad::audio::PlaySoundParams {
+                                            looped: false,
+                                            volume: 0.82,
+                                        },
+                                    );
+                                }
                             }
                         }
                     }
@@ -2573,6 +3527,7 @@ async fn main() {
                         );
                         if overlaps(weapon_box, p_box) {
                             player.health -= 1;
+                            level.shake = level.shake.max(3.8);
                             if let Some(sound) = &player_damage_sound {
                                 macroquad::audio::play_sound(
                                     sound,
@@ -2603,6 +3558,7 @@ async fn main() {
                     // Enemy body contact damage.
                     if player.invuln <= 0.0 && overlaps(p_box, enemy_box) {
                         player.health -= 1;
+                        level.shake = level.shake.max(3.5);
                         if let Some(sound) = &player_damage_sound {
                             macroquad::audio::play_sound(
                                 sound,
@@ -2630,13 +3586,19 @@ async fn main() {
                     }
                 }
 
-                // Exit Waygate check.
+                // Exit Waygate check (requires ringing the Iron Bell).
                 let final_box = Rect::new(player.pos.x, player.pos.y, player.size.x, player.size.y);
                 if overlaps(final_box, level.exit_gate) {
-                    level.clear_time = world_time;
-                    state = GameState::LevelComplete;
-                    acc = 0.0;
-                    break;
+                    if level.gate_unlocked {
+                        level.clear_time = world_time;
+                        state = GameState::LevelComplete;
+                        acc = 0.0;
+                        break;
+                    } else if level.banner_timer <= 0.0 {
+                        level.banner_title = "WAYGATE SEALED";
+                        level.banner_sub = "STRIKE THE IRON BELL ON THE HIGH LEDGE";
+                        level.banner_timer = 2.4;
+                    }
                 }
 
                 jump_pressed = false;
@@ -2680,7 +3642,6 @@ async fn main() {
             attack_queued = false;
         }
 
-        // (Re)create the world render target whenever the view shape changes.
         if state == GameState::Playing
             || state == GameState::Paused
             || state == GameState::LevelComplete
@@ -2698,17 +3659,23 @@ async fn main() {
             GameState::Menu => draw_menu(&ui, font.as_ref(), &cave_background, menu_time),
             GameState::Controls => draw_controls(&ui, font.as_ref(), &cave_background, menu_time),
             GameState::Playing | GameState::Paused | GameState::LevelComplete => {
-                let cam = vec2(cam_pos.x.round(), cam_pos.y.round());
+                let shake_off = if level.shake > 0.05 && state == GameState::Playing {
+                    vec2(
+                        (world_time * 95.0).sin() * level.shake,
+                        (world_time * 127.0).cos() * level.shake,
+                    )
+                } else {
+                    Vec2::ZERO
+                };
+                let cam = vec2((cam_pos.x + shake_off.x).round(), (cam_pos.y + shake_off.y).round());
 
                 if let Some(rt) = &rt {
-                    // 1) World into the render target.
                     let mut camera =
                         Camera2D::from_display_rect(Rect::new(0.0, 0.0, view.w, view.h));
                     camera.render_target = Some(rt.clone());
                     set_camera(&camera);
                     draw_world(&level, cam, &cave_background, world_time, &view);
 
-                    // 2) Blit to the screen.
                     set_default_camera();
                     clear_background(BLACK);
                     draw_texture_ex(
@@ -2723,7 +3690,6 @@ async fn main() {
                         },
                     );
 
-                    // 3) Hero and sword drawn at native resolution on top.
                     let mut native =
                         Camera2D::from_display_rect(Rect::new(0.0, 0.0, view.w, view.h));
                     native.zoom.y = -native.zoom.y;
@@ -2734,10 +3700,10 @@ async fn main() {
                 }
 
                 if state == GameState::Playing {
-                    draw_hud(&ui, font.as_ref(), &player, &level, true);
+                    draw_hud(&ui, font.as_ref(), &player, &level, world_time, true);
                     draw_touch_controls(font.as_ref());
                 } else if state == GameState::Paused {
-                    draw_hud(&ui, font.as_ref(), &player, &level, false);
+                    draw_hud(&ui, font.as_ref(), &player, &level, world_time, false);
                     draw_pause(&ui, font.as_ref());
                 } else {
                     draw_level_complete(&ui, font.as_ref(), &level);
